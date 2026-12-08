@@ -4,6 +4,9 @@ package io.github.petergerdes.kiosk.synology;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
 import java.io.InterruptedIOException;
 import java.net.CookieManager;
 import java.net.CookiePolicy;
@@ -30,6 +33,7 @@ import org.json.JSONObject;
 final class SynologyClient implements AutoCloseable {
     static final int PAGE_SIZE = 100;
     static final int MAX_ITEMS = 50_000;
+    static final int MAX_VIDEO_BYTES = 256 * 1024 * 1024;
     final URI loginEndpoint;
     final URI albumEndpoint;
     final String sharingId;
@@ -68,6 +72,10 @@ final class SynologyClient implements AutoCloseable {
     }
 
     List<Photo> listPhotos(boolean includeLocation) throws IOException {
+        return listPhotos(includeLocation, false);
+    }
+
+    List<Photo> listPhotos(boolean includeLocation, boolean includeVideos) throws IOException {
         List<Photo> photos = new ArrayList<>();
         for (int offset = 0; offset < MAX_ITEMS; offset += PAGE_SIZE) {
             JSONObject data = api(albumEndpoint, params("SYNO.Foto.Browse.Item", "list", "1",
@@ -79,12 +87,13 @@ final class SynologyClient implements AutoCloseable {
                 JSONArray items = data.getJSONArray("list");
                 for (int i = 0; i < items.length(); i++) {
                     JSONObject item = items.getJSONObject(i);
-                    if (!"photo".equals(item.optString("type")) && !"live".equals(item.optString("type"))) continue;
+                    boolean video = "video".equals(item.optString("type"));
+                    if (!(video && includeVideos) && !"photo".equals(item.optString("type")) && !"live".equals(item.optString("type"))) continue;
                     JSONObject additional = item.optJSONObject("additional");
                     JSONObject thumbnail = additional == null ? null : additional.optJSONObject("thumbnail");
-                    if (thumbnail != null && !thumbnail.optString("cache_key").isEmpty()) {
-                        photos.add(new Photo(item.getLong("id"), thumbnail.getString("cache_key"),
-                            includeLocation ? location(additional.optJSONObject("address")) : ""));
+                    if (video || (thumbnail != null && !thumbnail.optString("cache_key").isEmpty())) {
+                        photos.add(new Photo(item.getLong("id"), thumbnail == null ? "" : thumbnail.optString("cache_key"),
+                            includeLocation && additional != null ? location(additional.optJSONObject("address")) : "", video));
                     }
                 }
                 if (items.length() < PAGE_SIZE) return photos;
@@ -139,6 +148,21 @@ final class SynologyClient implements AutoCloseable {
         return null;
     }
 
+    File video(Photo photo) throws IOException {
+        File file = File.createTempFile("synology-video-", ".media");
+        try {
+            try (OutputStream out = new FileOutputStream(file)) {
+                request(albumEndpoint, params("SYNO.Foto.Download", "download", "1",
+                    "unit_id", "[" + photo.id + "]", "cache_key", photo.cacheKey,
+                    "_sharing_id", sharingId), MAX_VIDEO_BYTES, out);
+            }
+            return file;
+        } catch (IOException | RuntimeException error) {
+            file.delete();
+            throw error;
+        }
+    }
+
     private JSONObject api(URI endpoint, Map<String, String> params) throws IOException {
         byte[] bytes = request(endpoint, params, 2 * 1024 * 1024);
         try {
@@ -153,6 +177,12 @@ final class SynologyClient implements AutoCloseable {
     }
 
     private byte[] request(URI endpoint, Map<String, String> params, int limit) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        request(endpoint, params, limit, out);
+        return out.toByteArray();
+    }
+
+    private void request(URI endpoint, Map<String, String> params, int limit, OutputStream output) throws IOException {
         HttpURLConnection current = (HttpURLConnection) endpoint.toURL().openConnection();
         synchronized (this) {
             if (closed || Thread.currentThread().isInterrupted()) throw new InterruptedIOException("Connection cancelled");
@@ -176,16 +206,17 @@ final class SynologyClient implements AutoCloseable {
             if (code >= 300 && code < 400) throw new IOException("The NAS redirects this URL. Paste the final direct Synology Photos sharing link; redirects are not followed.");
             if (code != 200) throw new IOException("NAS returned HTTP " + code + ". Check the address, sharing access and reverse proxy.");
             cookies.put(endpoint, current.getHeaderFields());
-            if (current.getContentLengthLong() > limit) throw new IOException("Thumbnail or API response is too large.");
-            try (InputStream in = current.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            if (current.getContentLengthLong() > limit) throw new IOException("NAS media or API response is too large.");
+            try (InputStream in = current.getInputStream()) {
                 byte[] buffer = new byte[8192];
-                int length;
+                int length, total = 0;
                 while ((length = in.read(buffer)) != -1) {
                     if (closed || Thread.currentThread().isInterrupted()) throw new InterruptedIOException("Connection cancelled");
-                    if (out.size() + length > limit) throw new IOException("Thumbnail or API response is too large.");
-                    out.write(buffer, 0, length);
+                    if (total + length > limit) throw new IOException("NAS media or API response is too large.");
+                    output.write(buffer, 0, length);
+                    total += length;
                 }
-                return out.toByteArray();
+                if (total == 0) throw new IOException("The NAS returned empty media or API data.");
             }
         } catch (SSLException error) {
             throw new IOException("HTTPS certificate could not be verified. Use a trusted certificate matching the NAS hostname.");
@@ -210,7 +241,7 @@ final class SynologyClient implements AutoCloseable {
             String key = pairs[i];
             String value = pairs[i + 1];
             boolean literal = key.equals("additional") || key.equals("offset") || key.equals("limit")
-                || key.equals("id") || key.equals("_sharing_id");
+                || key.equals("id") || key.equals("unit_id") || key.equals("_sharing_id");
             params.put(key, literal ? value : JSONObject.quote(value));
         }
         return params;
@@ -235,9 +266,13 @@ final class SynologyClient implements AutoCloseable {
         final long id;
         final String cacheKey;
         final String location;
+        final boolean video;
         Photo(long id, String cacheKey) { this(id, cacheKey, ""); }
         Photo(long id, String cacheKey, String location) {
-            this.id = id; this.cacheKey = cacheKey; this.location = location;
+            this(id, cacheKey, location, false);
+        }
+        Photo(long id, String cacheKey, String location, boolean video) {
+            this.id = id; this.cacheKey = cacheKey; this.location = location; this.video = video;
         }
     }
 

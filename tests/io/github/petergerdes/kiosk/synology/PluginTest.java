@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.File;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -25,6 +26,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import me.jxl.kiosk.plugins.PluginHost;
+import me.jxl.kiosk.plugins.OverlayFactory;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -49,6 +51,9 @@ public final class PluginTest {
         try (Nas nas = new Nas()) {
             protocol(nas);
             lifecycle(nas);
+        }
+        try (Nas nas = new Nas()) {
+            videos(nas);
         }
         System.out.println("Synology protocol, renderer and lifecycle checks passed.");
     }
@@ -371,6 +376,101 @@ public final class PluginTest {
         assert nas.violations.isEmpty() : nas.violations;
     }
 
+    static void videos(Nas nas) throws Exception {
+        File temp = new File(System.getProperty("java.io.tmpdir"));
+        List<String> before = Arrays.asList(temp.list((dir, name) -> name.startsWith("synology-video-")));
+        try (SynologyClient client = new SynologyClient(nas.link(), PASSWORD)) {
+            client.login();
+            List<SynologyClient.Photo> items = client.listPhotos(true, true);
+            assert items.size() == 101 && items.get(1).video && !items.get(100).video;
+            assert items.get(1).location.equals("Amsterdam, Netherlands");
+            assert items.get(2).cacheKey.isEmpty() : "Videos must not require a thumbnail";
+            File file = client.video(items.get(1));
+            assert Arrays.equals(Files.readAllBytes(file.toPath()), Nas.VIDEO);
+            assert file.delete();
+            nas.oversizeVideo = true;
+            try { client.video(items.get(1)); throw new AssertionError("Accepted oversized video"); }
+            catch (IOException expected) { assert expected.getMessage().contains("too large"); }
+            finally { nas.oversizeVideo = false; }
+        }
+
+        nas.mixedPair = true;
+        SynologyPhotosPlugin mixed = new SynologyPhotosPlugin();
+        Host mixedHost = new Host();
+        Map<String, Object> mixedSettings = settings(nas.link());
+        mixedSettings.put("includeVideos", true);
+        mixed.start(mixedHost, mixedSettings);
+        try {
+            mixed.onEvent("ks.screensaver.state", Collections.singletonMap("active", true));
+            await(() -> mixedHost.photos.get() == 1, 5000);
+            await(() -> mixedHost.video != null, 6500);
+            mixedHost.video.finished = true;
+            await(() -> mixedHost.photos.get() == 2, 5000);
+            assert nas.lastImageId.equals("2") : "Photos must resume after video completion";
+            assert !mixedHost.html.contains("class=\"previous\"") : "Video must not leave a stale transition photo";
+        } finally { mixed.stop(); nas.mixedPair = false; }
+
+        nas.videoOnly = true;
+        SynologyPhotosPlugin plugin = new SynologyPhotosPlugin();
+        Host host = new Host();
+        Map<String, Object> config = settings(nas.link());
+        config.put("includeVideos", true);
+        config.put("showLocation", true);
+        int downloads = nas.videoDownloads.get();
+        plugin.start(host, config);
+        try {
+            await(() -> host.video != null, 5000);
+            VideoRenderer first = host.video;
+            assert !host.error && host.status.contains("Video (muted)");
+            assert first.file.exists() && nas.videoDownloads.get() == downloads + 1;
+            first.finished = true;
+            Thread.sleep(1200);
+            assert host.video == first : "Idle video screensaver must not advance";
+            plugin.onEvent("ks.screensaver.state", Collections.singletonMap("active", true));
+            plugin.onEvent("ks.screensaver.view", Collections.singletonMap("view", SynologyPhotosPlugin.MODE));
+            await(() -> host.video != first, 5000);
+            assert !first.file.exists() : "Replaced videos must be deleted";
+            VideoRenderer second = host.video;
+            plugin.onEvent("ks.screen.state", Collections.singletonMap("on", false));
+            second.finished = true;
+            Thread.sleep(1200);
+            assert host.video == second : "Screen-off must pause video rotation";
+            plugin.onEvent("ks.screen.state", Collections.singletonMap("on", true));
+            second.failed = true;
+            await(() -> host.error, 5000);
+            assert host.status.contains("Unable to play this video");
+            assert !second.file.exists();
+            plugin.execute("refresh", Collections.emptyMap());
+            await(() -> host.video != second && !host.error, 5000);
+            VideoRenderer third = host.video;
+            config.put("includeVideos", false);
+            plugin.configure(config);
+            await(() -> host.error && host.status.contains("No photos"), 5000);
+            assert !third.file.exists() : "Turning videos off must delete the current file";
+
+            nas.videoOnly = false;
+            plugin.configure(config);
+            await(() -> !host.error && host.html.contains("data:image/jpeg"), 5000);
+            assert host.status.contains("2 photos") : "Turning videos off must restore photo filtering";
+
+            config.put("includeVideos", true);
+            config.put("order", "Newest first");
+            nas.videoOnly = true;
+            host.nativeSupported = false;
+            plugin.configure(config);
+            await(() -> host.error && host.status.contains("2026.10.35"), 5000);
+            host.nativeSupported = true;
+            plugin.configure(config);
+            await(() -> !host.error && host.video != third, 5000);
+            File current = host.video.file;
+            plugin.stop();
+            assert !current.exists() : "Stopping must remove temporary video files";
+        } finally { plugin.stop(); }
+        assert new java.util.HashSet<>(before).equals(new java.util.HashSet<>(
+            Arrays.asList(temp.list((dir, name) -> name.startsWith("synology-video-"))))) : "Video files leaked";
+        assert nas.violations.isEmpty() : nas.violations;
+    }
+
     static Map<String, Object> settings(String link) {
         Map<String, Object> settings = new HashMap<>();
         settings.put("albumUrl", link); settings.put("albumPassword", PASSWORD);
@@ -389,6 +489,8 @@ public final class PluginTest {
     static final class Host implements PluginHost {
         volatile String html = "", status = "";
         volatile boolean error, stopped, calledAfterStop;
+        volatile boolean nativeSupported = true;
+        volatile VideoRenderer video;
         final AtomicInteger photos = new AtomicInteger();
         public void showWindow(String title, String message, String button) { throw new AssertionError("No overlay required"); }
         public void hideWindow() { }
@@ -404,17 +506,26 @@ public final class PluginTest {
             this.html = html;
             if (html.contains("data:image/")) photos.incrementAndGet();
         }
+        public void publishScreensaverView(String key, String title, OverlayFactory factory) {
+            if (!nativeSupported) throw new UnsupportedOperationException("Older host");
+            if (stopped) calledAfterStop = true;
+            assert key.equals(SynologyPhotosPlugin.KEY) && title.equals("Album");
+            video = (VideoRenderer) factory;
+        }
         public void status(String text, boolean error) { this.status = text; this.error = error; }
         public void publishStatusTile(String key, String title, String level, String text) { assert text.length() <= 80; }
     }
 
     static final class Nas implements AutoCloseable {
+        static final byte[] VIDEO = new byte[]{0, 0, 0, 20, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 0, 0, 'i', 's', 'o', 'm'};
         final HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         final ExecutorService workers = Executors.newCachedThreadPool();
         final List<String> violations = new CopyOnWriteArrayList<>();
         final List<String> sizes = new CopyOnWriteArrayList<>();
         volatile CountDownLatch started = new CountDownLatch(1), release = new CountDownLatch(1);
         volatile boolean redirect, failImages, slowLogin, brokenFirst;
+        volatile boolean videoOnly, oversizeVideo, mixedPair;
+        final AtomicInteger videoDownloads = new AtomicInteger();
         volatile String lastImageId = "", lastAdditional = "";
         Nas() throws IOException {
             server.createContext("/", this::handle);
@@ -452,12 +563,25 @@ public final class PluginTest {
                     assert lastAdditional.equals("[\"thumbnail\"]") || lastAdditional.equals("[\"thumbnail\",\"address\"]");
                     assert params.get("sort_by").equals("\"takentime\"") && params.get("passphrase").equals("\"album-token\"");
                     JSONArray items = new JSONArray();
-                    if (params.get("offset").equals("0")) {
+                    if (mixedPair) {
+                        assert params.get("offset").equals("0");
+                        items.put(photo(1)).put(photo(10).put("type", "video")).put(photo(2));
+                    } else if (videoOnly) {
+                        assert params.get("offset").equals("0");
+                        items.put(photo(10).put("type", "video"));
+                    } else if (params.get("offset").equals("0")) {
                         items.put(photo(1));
-                        for (int i = 0; i < 99; i++) items.put(new JSONObject().put("id", i + 10).put("type", "video"));
+                        items.put(photo(10).put("type", "video"));
+                        for (int i = 1; i < 99; i++) items.put(new JSONObject().put("id", i + 10).put("type", "video"));
                     } else { assert params.get("offset").equals("100"); items.put(photo(2).put("type", "live")); }
                     send(exchange, new JSONObject().put("success", true).put("data", new JSONObject().put("list", items))
                         .toString().getBytes(StandardCharsets.UTF_8));
+                } else if ("SYNO.Foto.Download".equals(params.get("api"))) {
+                    assert params.get("unit_id").equals("[10]") && params.get("cache_key").equals("\"cache-10\"");
+                    assert params.get("_sharing_id").equals("album-token");
+                    assert params.get("method").equals("download") && params.get("version").equals("1");
+                    if (oversizeVideo) exchange.sendResponseHeaders(200, (long) SynologyClient.MAX_VIDEO_BYTES + 1);
+                    else { videoDownloads.incrementAndGet(); send(exchange, VIDEO); }
                 } else if ("SYNO.Foto.Thumbnail".equals(params.get("api"))) {
                     assert params.get("_sharing_id").equals("album-token");
                     String size = new JSONArray("[" + params.get("size") + "]").getString(0);
@@ -475,7 +599,7 @@ public final class PluginTest {
         }
         JSONObject photo(int id) {
             JSONObject additional = new JSONObject().put("thumbnail", new JSONObject().put("cache_key", "cache-" + id));
-            if (id == 1) additional.put("address", new JSONObject().put("city", "Amsterdam").put("country", "Netherlands"));
+            if (id == 1 || id == 10) additional.put("address", new JSONObject().put("city", "Amsterdam").put("country", "Netherlands"));
             return new JSONObject().put("id", id).put("type", "photo").put("additional", additional);
         }
         Map<String, String> decode(HttpExchange exchange) throws IOException {

@@ -70,7 +70,7 @@ public final class SynologyPhotosPlugin implements KioskPlugin {
             return;
         }
         host.publishScreensaver(KEY, "Album", PhotoHtml.message("Connecting to your album…"));
-        status("Checking album access and loading the first photo…", false);
+        status("Checking album access and loading the first item…", false);
         Session current = session;
         task = worker.scheduleWithFixedDelay(current::tick, 0, 1, TimeUnit.SECONDS);
     }
@@ -79,10 +79,11 @@ public final class SynologyPhotosPlugin implements KioskPlugin {
         if ("refresh".equals(command) && settings != null) configure(settings);
     }
 
-    @Override public void onEvent(String event, Map<String, Object> payload) {
+    @Override public synchronized void onEvent(String event, Map<String, Object> payload) {
         if ("ks.screensaver.state".equals(event)) active = Boolean.TRUE.equals(payload.get("active"));
         if ("ks.screen.state".equals(event)) screenOn = Boolean.TRUE.equals(payload.get("on"));
         if ("ks.screensaver.view".equals(event)) view = payload.get("view") instanceof String ? (String) payload.get("view") : null;
+        if (session != null && session.videoRenderer != null) session.videoRenderer.setVisible(visible());
     }
 
     @Override public void stop() throws InterruptedException {
@@ -101,7 +102,10 @@ public final class SynologyPhotosPlugin implements KioskPlugin {
     }
 
     private void cancelSession() {
-        if (session != null) session.client.close();
+        if (session != null) {
+            session.client.close();
+            if (session.videoRenderer != null) session.videoRenderer.close();
+        }
         session = null;
         if (task != null) task.cancel(true);
         task = null;
@@ -143,6 +147,8 @@ public final class SynologyPhotosPlugin implements KioskPlugin {
         final Map<String, Object> renderSettings;
         final long interval;
         final long refresh;
+        final boolean includeVideos;
+        volatile VideoRenderer videoRenderer;
         List<SynologyClient.Photo> photos = new ArrayList<>();
         int index;
         int failures;
@@ -160,6 +166,7 @@ public final class SynologyPhotosPlugin implements KioskPlugin {
             client = new SynologyClient(string(settings, "albumUrl"), string(settings, "albumPassword"));
             photoOrder = settings.get("order") instanceof String ? (String) settings.get("order") : "Shuffle";
             renderSettings = new HashMap<>(settings);
+            includeVideos = Boolean.TRUE.equals(settings.get("includeVideos"));
             interval = TimeUnit.SECONDS.toNanos(number(settings, "intervalSeconds", 30, 5, 300));
             refresh = TimeUnit.MINUTES.toNanos(number(settings, "refreshMinutes", 15, 1, 120));
         }
@@ -168,15 +175,26 @@ public final class SynologyPhotosPlugin implements KioskPlugin {
             synchronized (SynologyPhotosPlugin.this) { if (session != this || host == null) return; }
             long now = System.nanoTime();
             boolean showing = visible();
+            VideoRenderer video = videoRenderer;
+            if (video != null) video.setVisible(showing);
             if (hasPhoto && !showing) { wasVisible = false; return; }
             if (hasPhoto && !wasVisible) { nextSlide = now + interval; wasVisible = true; }
             if (now < retryAt) return;
             boolean updating = reconnect || now >= nextRefresh;
             try {
+                if (video != null) {
+                    if (!video.finished) return;
+                    video.close();
+                    videoRenderer = null;
+                    nextSlide = 0;
+                    if (video.failed) throw new java.io.IOException("Unable to play this video. Check sharing download permission and Android codec support. Skipping it.");
+                }
                 if (updating) {
                     client.login();
-                    List<SynologyClient.Photo> updated = client.listPhotos(Boolean.TRUE.equals(renderSettings.get("showLocation")));
-                    if (updated.isEmpty()) throw new java.io.IOException("No photos with thumbnails found. Add photos to this album and let Synology finish indexing.");
+                    List<SynologyClient.Photo> updated = client.listPhotos(Boolean.TRUE.equals(renderSettings.get("showLocation")), includeVideos);
+                    if (updated.isEmpty()) throw new java.io.IOException(includeVideos
+                        ? "No photos or videos found. Add media to this album and let Synology finish indexing."
+                        : "No photos with thumbnails found. Add photos or turn on Include videos for a video album.");
                     photos = updated;
                     index = 0;
                     orderPhotos(photos, photoOrder, lastPhoto);
@@ -188,21 +206,39 @@ public final class SynologyPhotosPlugin implements KioskPlugin {
                 if (hasPhoto && now < nextSlide) return;
                 SynologyClient.Photo photo = photos.get(index++);
                 if (index == photos.size()) { index = 0; }
-                SynologyClient.Image image = client.image(photo, PhotoHtml.imageBudget(renderSettings));
-                SynologyClient.Image outgoing = previousImage;
-                if ("None".equals(renderSettings.get("transition"))) outgoing = null;
-                else if (outgoing != null && outgoing.bytes.length + image.bytes.length > PhotoHtml.MAX_IMAGE_BYTES) {
-                    outgoing = PhotoEncoder.fit(outgoing.bytes, outgoing.mime, PhotoHtml.MAX_IMAGE_BYTES - image.bytes.length);
-                }
-                String html = PhotoHtml.photo(outgoing, image, renderSettings, previousLocation, photo.location);
-                synchronized (SynologyPhotosPlugin.this) {
-                    if (session != this || host == null) return;
-                    host.publishScreensaver(KEY, "Album", html);
-                    status("Connected · " + photos.size() + " photos · " + image.width + " × " + image.height + " px", false);
+                if (photo.video) {
+                    VideoRenderer next = new VideoRenderer(client.video(photo), "Fill screen".equals(renderSettings.get("fit")),
+                        Boolean.TRUE.equals(renderSettings.get("showLocation")) ? photo.location : "", showing);
+                    synchronized (SynologyPhotosPlugin.this) {
+                        if (session != this || host == null) { next.close(); return; }
+                        try {
+                            host.publishScreensaverView(KEY, "Album", next);
+                        } catch (UnsupportedOperationException | LinkageError olderHost) {
+                            next.close();
+                            throw new java.io.IOException("Video playback requires Kiosk Satellite 2026.10.35 or newer. Update the kiosk or turn off Include videos.");
+                        } catch (RuntimeException error) { next.close(); throw error; }
+                        videoRenderer = next;
+                        previousImage = null;
+                        previousLocation = "";
+                        status("Connected · " + photos.size() + " items · Video (muted)", false);
+                    }
+                } else {
+                    SynologyClient.Image image = client.image(photo, PhotoHtml.imageBudget(renderSettings));
+                    SynologyClient.Image outgoing = previousImage;
+                    if ("None".equals(renderSettings.get("transition"))) outgoing = null;
+                    else if (outgoing != null && outgoing.bytes.length + image.bytes.length > PhotoHtml.MAX_IMAGE_BYTES) {
+                        outgoing = PhotoEncoder.fit(outgoing.bytes, outgoing.mime, PhotoHtml.MAX_IMAGE_BYTES - image.bytes.length);
+                    }
+                    String html = PhotoHtml.photo(outgoing, image, renderSettings, previousLocation, photo.location);
+                    synchronized (SynologyPhotosPlugin.this) {
+                        if (session != this || host == null) return;
+                        host.publishScreensaver(KEY, "Album", html);
+                        status("Connected · " + photos.size() + (includeVideos ? " items" : " photos") + " · " + image.width + " × " + image.height + " px", false);
+                    }
+                    previousImage = image;
+                    previousLocation = photo.location;
                 }
                 lastPhoto = photo.id;
-                previousImage = image;
-                previousLocation = photo.location;
                 hasPhoto = true;
                 wasVisible = showing;
                 failures = 0;
@@ -212,12 +248,12 @@ public final class SynologyPhotosPlugin implements KioskPlugin {
             } catch (Exception error) {
                 synchronized (SynologyPhotosPlugin.this) {
                     if (session != this || host == null || Thread.currentThread().isInterrupted()) return;
-                    String message = error instanceof java.io.IOException ? error.getMessage() : "Unable to render this photo. Try another album or report this issue.";
-                    status(message + (hasPhoto ? " Keeping the last photo." : " Retrying automatically."), true);
+                    String message = error instanceof java.io.IOException ? error.getMessage() : "Unable to render this item. Try another album or report this issue.";
+                    status(message + (hasPhoto ? " Retrying with the next item." : " Retrying automatically."), true);
                     if (!hasPhoto) host.publishScreensaver(KEY, "Album", PhotoHtml.message("Album unavailable. Check the connection status in Plugin Manager → Synology Photos."));
                 }
                 failures++;
-                // Try the next broken thumbnail; reconnect after an entire failed pass.
+                // Try the next item; reconnect after an entire failed pass.
                 if (updating || failures >= photos.size()) {
                     reconnect = true;
                     retryAt = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);

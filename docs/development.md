@@ -4,7 +4,7 @@
 
 - Python 3.9 or newer.
 - JDK 17 or newer. Set `JAVA_HOME` if the Java tools are not on your `PATH`.
-- For ZIP builds: an Android SDK with a numbered platform and build-tools containing `d8`. Set `ANDROID_HOME` (or `ANDROID_SDK_ROOT`).
+- For tests and ZIP builds: an Android SDK with a numbered platform and build-tools containing `d8`. Set `ANDROID_HOME` (or `ANDROID_SDK_ROOT`).
 
 For example:
 
@@ -24,15 +24,16 @@ The JVM test runner downloads a pinned `org.json` test-only jar from Maven Centr
 
 | File | Responsibility |
 | --- | --- |
-| `src/.../SynologyClient.java` | Sharing-link parsing, sharing login, per-client cookies, paginated photo listing and bounded thumbnail downloads. |
+| `src/.../SynologyClient.java` | Sharing-link parsing, sharing login, per-client cookies, paginated media listing and bounded thumbnail/video downloads. |
 | `src/.../SynologyPhotosPlugin.java` | KS lifecycle, cancellable worker, visibility events, slideshow ordering, retries and status. |
 | `src/.../PhotoHtml.java` | Responsive HTML with embedded photos, fade/slide transitions and Ken Burns motion. |
+| `src/.../VideoRenderer.java` | Native, always-muted Android video playback, fit/fill, visibility and player cleanup. |
 | `src/.../PhotoEncoder.java` | Android bitmap decoding, downsampling and WebP compression to fit the renderer budget. |
 | `kiosk-satellite-plugin.json` | Identity, capabilities, setup settings and refresh command. |
 | `sdk/src/` | Official compile-time SDK interfaces. |
 | `tools/` | Build, test, manifest and package validation tools. |
 
-The sharing login uses `SYNO.Core.Sharing.Login` at the Photos application's `webapi/entry.cgi`, without the sharing-routing header. Album calls use the shared-link route's `webapi/entry.cgi`, the `X-SYNO-SHARING` header and the sharing session cookie. Listing uses `SYNO.Foto.Browse.Item` v1 in pages of 100; thumbnails use `SYNO.Foto.Thumbnail` v2. API string arguments are JSON-quoted and then form-encoded in the POST body, including the login password. No account login, writing, downloading originals, or global TLS/cookie configuration is implemented.
+The sharing login uses `SYNO.Core.Sharing.Login` at the Photos application's `webapi/entry.cgi`, without the sharing-routing header. Album calls use the shared-link route's `webapi/entry.cgi`, the `X-SYNO-SHARING` header and the sharing session cookie. Listing uses `SYNO.Foto.Browse.Item` v1 in pages of 100; thumbnails use `SYNO.Foto.Thumbnail` v2. API string arguments are JSON-quoted and then form-encoded in the POST body, including the login password. No account login, NAS writes or global TLS/cookie configuration is implemented. Videos use `SYNO.Foto.Download` v1 with `unit_id: [id]`, the thumbnail cache key when available, the sharing header and the session cookie. See the [API examples](https://github.com/zeichensatz/SynologyPhotosAPI#how-to-get-size-heightwidth-of-photos-and-thumbnails) for the download request format.
 
 With `showLocation` enabled (default off), listing also requests `additional: ["thumbnail", "address"]`. The label uses the first available city, town, village, county or state, followed by the country, without duplicates. Missing or malformed addresses produce no label. Address field names were checked against [captured Photos API responses](https://github.com/cmeans/mcp-synology/blob/main/tests/modules/photos/fixtures/dsm-7.1-photos-1.3.4.json); availability through a particular sharing link still needs a live NAS check. Labels are capped at 200 characters and HTML-escaped to keep untrusted metadata within the document budget. Each transition layer carries its own label outside the animated image, so Ken Burns does not move the text. No external geocoding or font requests are made.
 
@@ -40,15 +41,21 @@ KS blocks external requests inside a screensaver WebView. The worker therefore f
 
 KS loads a new document on every publication. Since KS 2026.10.1, it retains the native WebView and displays the old document until the new one has painted. For fade and slide transitions, the worker includes the previous image and the next image in the new document. CSS animates the incoming layer once both images have loaded; opaque black layer backgrounds prevent a previous landscape photo from showing through a new portrait photo's margins. Ken Burns pans and zooms the incoming image over the configured photo interval. The previous image holds its final motion position, and the renderer respects `prefers-reduced-motion`. Older KS versions recreate the WebView and can flash black; update the host to avoid this. There is no JavaScript bridge, local HTTP server, or persistent offline photo cache.
 
+With `includeVideos` enabled (default off), listing also accepts `video` items, including those without a thumbnail. The worker downloads one original video at a time to an app-cache temporary file, streaming to disk with the existing sharing session, cancellation, timeout and redirect rules. Downloads are capped at 256 MiB; partial files are deleted on failure. `VideoRenderer` uses the public `publishScreensaverView` API, introduced in **KS 2026.10.35**, with `MediaPlayer` and `TextureView`. Volume is set to zero before preparation, and the player never requests audio focus. Completion advances on the next worker tick; decoder errors and a 30-second preparation timeout mark the item failed so normal retry handling can skip it. Videos do not use the photo timer, transitions or Ken Burns. Fit/fill and optional location labels apply to both media types.
+
+Screen and screensaver events pause native playback immediately. Native view destruction releases the decoder and surface; recreating the view restarts the current video. Replacing, reconfiguring or stopping deletes the file, including stale downloads that finish after cancellation. Abrupt process termination can leave an orphan in Android’s app cache. The plugin does not transcode media, so codec support and sharing download permissions need verification on the target NAS and kiosk.
+
+The compile-time SDK is vendored from the **2026.10.35** release, including the native view interfaces and their Android dependencies. It remains excluded from the plugin DEX. JVM tests now need an Android platform jar to compile these interfaces; they exercise the NAS protocol and scheduling through a fake native host, rather than decoding video or creating Android views.
+
 The NAS provides the list sorted by date taken, oldest first. **Newest first** reverses that list when it is refreshed. **Shuffle** randomizes each pass and prevents an immediate repeat across passes. The `order` select replaces the old `shuffle` boolean, which KS drops on update; the new default is Shuffle. Existing connection, timing and layout settings keep their original keys and types.
 
-All network work runs off the serialized SDK callback worker. Reconfiguration cancels the previous task and disconnects its active request. A session identity check prevents late responses from publishing into a new configuration or a stopped plugin. Screen-off and other known screensaver modes pause rotation. The SDK has no initial active-mode snapshot or foreground event; when enabling an already-active screensaver, the plugin may prepare slides until it receives a view event. The host still owns visibility and input handling.
+All network work runs off the serialized SDK callback worker. Reconfiguration cancels the previous task and disconnects its active request. A session identity check prevents late responses from publishing into a new configuration or a stopped plugin. Screen-off and other known screensaver modes pause rotation. The plugin does not query an initial active-mode snapshot or observe app foreground events; when enabling an already-active screensaver, the plugin may prepare slides until it receives a view event. The host still owns visibility and input handling.
 
 Keep the plugin ID `synology-photos`, renderer key `album`, and command ID `refresh` stable after publication. The saved screensaver mode is `plugin:synology-photos:album`.
 
 ## Verification
 
-`python3 tools/test.py` starts a fake NAS on an ephemeral loopback port. It checks URL validation, form encoding (including non-ASCII passwords), sharing cookies and headers, mixed photo/video pagination, oversized thumbnail fallback, two-image renderer budgets, optional location metadata and escaped labels, photo ordering, effect configuration, setup status, idle/screen-off behavior, retaining the current photo on failure, reconnection, and stale-response cancellation. The upstream build-tool checks also run. CI runs these tests for pushes and pull requests.
+`python3 tools/test.py` starts a fake NAS on an ephemeral loopback port. It checks URL validation, form encoding (including non-ASCII passwords), sharing cookies and headers, mixed photo/video pagination, opt-in video filtering, video-only albums, bounded video downloads, completion/error scheduling, temporary-file cleanup, oversized thumbnail fallback, two-image renderer budgets, optional location metadata and escaped labels, photo ordering, effect configuration, setup status, idle/screen-off behavior, retaining the current photo on failure, reconnection, and stale-response cancellation. The upstream build-tool checks also run. CI runs these tests for pushes and pull requests.
 
 Generate synthetic effect previews without using private photos:
 
@@ -100,6 +107,8 @@ For 0.2.1, synthetic Android codec checks additionally verify a 1920 × 960 WebP
 
 For 0.2.2, renewed temporary sharing access allowed a comparison with 0.2.1 on 2026-10-02. The real album's smallest encoded longest side increased from 891 to 1048 pixels with Fade, and every generated two-photo document stayed below 512 KiB. Synthetic native checks also verified the full single-photo budget, higher retained resolution, and recompression of an outgoing image to 80,000 bytes. The direct JVM NAS check passed; the Android emulator used a temporary localhost forwarding proxy because its DNS was unavailable. Private credentials and previews were excluded from the repository. Physical Echo Show sharpness still needs verification.
 
+For 0.4.0, JVM fake-NAS checks cover video filtering, authenticated downloads, oversized downloads, video-only playback scheduling, failure recovery, disabling video and temporary-file cleanup. Android compilation and ZIP generation are also checked. Real NAS video downloads and physical kiosk playback, including silent audio output and pause/resume, still need validation.
+
 Before claiming full device compatibility, complete this checklist on a real NAS and kiosk:
 
 - [ ] Install the release through **Add plugin** and confirm the release preview.
@@ -107,6 +116,7 @@ Before claiming full device compatibility, complete this checklist on a real NAS
 - [ ] Connect a password-protected shared album, including a password containing punctuation.
 - [ ] Try an album from Personal Space and an album containing Shared Space photos.
 - [ ] Verify an album with more than 100 items, mixed photos/videos, portrait photos and HEIC photos with generated thumbnails.
+- [ ] Enable videos in mixed and video-only albums; verify silence, completion, unsupported codecs, fit/fill, screen-off/resume, dismissal and file cleanup.
 - [ ] Check fit/fill, shuffled rotation, scheduled activation, stock overlays, touch dismissal, screen-off and wake.
 - [ ] Add/remove a photo and verify a refresh updates the list.
 - [ ] Disconnect/reconnect the NAS, revoke the link, and check status and recovery.

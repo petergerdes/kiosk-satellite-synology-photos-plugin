@@ -2,9 +2,10 @@
   "schemaVersion": 1,
   "id": "synology-photos",
   "name": "Synology Photos",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "apiVersion": 1,
   "minAndroidSdk": 24,
+  "minAppVersion": "2026.10.35",
   "entryClass": "io.github.petergerdes.kiosk.synology.SynologyPhotosPlugin",
   "description": "Show a Synology Photos album as your screensaver. Paste an album sharing link; no NAS account or album ID needed.",
   "author": "Peter Gerdes",
@@ -41,6 +42,14 @@
       "unit": "s",
       "group": "Slideshow",
       "description": "How long to show each photo while the screensaver is active."
+    },
+    {
+      "key": "includeVideos",
+      "type": "boolean",
+      "title": "Include videos",
+      "default": false,
+      "group": "Slideshow",
+      "description": "Play album videos once without sound before advancing. Requires sharing permission to download videos and an Android-supported video format. Videos up to 256 MiB are downloaded temporarily for playback."
     },
     {
       "key": "order",

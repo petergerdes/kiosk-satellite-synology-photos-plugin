@@ -1,12 +1,12 @@
 # Synology Photos screensaver for Kiosk Satellite
 
-Display photos from one Synology Photos album on your [Kiosk Satellite](https://github.com/jxlarrea/kiosk-satellite) kiosk. **Paste an album sharing link, optionally enter its password, and choose the screensaver.** No NAS account credentials, API keys, album IDs, Home Assistant integration, or extra server are needed.
+Display photos and optional muted videos from one Synology Photos album on your [Kiosk Satellite](https://github.com/jxlarrea/kiosk-satellite) kiosk. **Paste an album sharing link, optionally enter its password, and choose the screensaver.** No NAS account credentials, API keys, album IDs, Home Assistant integration, or extra server are needed.
 
 The plugin is open source under [GPL-3.0](LICENSE). This is an independent community project, unaffiliated with Synology or Kiosk Satellite.
 
 ## What you need
 
-- Kiosk Satellite with SDK 1 plugin and screensaver support, on Android 7.0 or newer.
+- Kiosk Satellite **2026.10.35 or newer**, on Android 7.0 or newer.
 - A Synology NAS running DSM 7 and the **Synology Photos** package. Photo Station and Moments are different applications and are not supported.
 - A shareable album containing photos, with access set to **anyone with the link**. Password-protected sharing links are supported. Links requiring a DSM account login are not supported.
 - A direct NAS address reachable from the Android kiosk. A local connection is enough; you do not need to expose the NAS to the internet.
@@ -23,7 +23,7 @@ Kiosk Satellite installs the latest stable [GitHub release](https://github.com/p
 ## Connect your album
 
 1. In **Synology Photos → Albums**, open the album you want to display.
-2. Open its sharing settings, enable the sharing link, and grant access to **anyone with the link**. A view-only sharing permission is sufficient. You can add an album-sharing password. Avoid an expiration date if you want it to keep working unattended. Synology's [sharing guide](https://kb.synology.com/en-us/DSM/help/SynologyPhotos/sharing?version=7) covers the available sharing controls.
+2. Open its sharing settings, enable the sharing link, and grant access to **anyone with the link**. A view-only sharing permission is sufficient for photos. To play videos, allow downloads through the sharing link. You can add an album-sharing password. Avoid an expiration date if you want it to keep working unattended. Synology's [sharing guide](https://kb.synology.com/en-us/DSM/help/SynologyPhotos/sharing?version=7) covers the available sharing controls.
 3. Copy the full sharing link. It usually looks like:
 
    ```text
@@ -44,6 +44,7 @@ Short links and QuickConnect landing pages are not resolved automatically. Open 
 | Setting | Default | Behavior |
 | --- | --- | --- |
 | Time per photo | 30 seconds | Choose 5–300 seconds. |
+| Include videos | Off | Play album videos once, always muted, then advance. Photo timing does not truncate videos. |
 | Photo order | Shuffle | Choose **Shuffle**, **Oldest first**, or **Newest first**, using the date each photo was taken. Shuffle avoids repeating the last photo immediately at the next pass. |
 | Transition | Fade | Choose **None**, **Fade**, or **Slide** between photos. |
 | Transition duration | 1 second | Choose 0.2–3 seconds for fades and slides. |
@@ -61,9 +62,11 @@ Enable **Show photo location** in **Plugin Manager → Synology Photos → Slide
 
 When updating from 0.1.0, **Photo order** replaces the **Shuffle photos** toggle and starts at **Shuffle**. Choose **Oldest first** to keep the previous non-shuffled behavior. Your album connection and other compatible settings are retained.
 
-Live Photos are displayed as still images; videos are skipped. The slideshow requests Synology's largest available preview, including previews for formats such as HEIC. Photos retain up to 1920 pixels on the longest side, with high-quality WebP compression and gradual resizing when needed to fit the screensaver. The current photo gets priority within the image budget; the outgoing photo is reduced only when a transition needs more space. With **Transition → None**, the current photo gets the entire budget. Previews that already fit are displayed unchanged. Albums must contain fewer than 50,000 total items.
+Enable **Include videos** in **Plugin Manager → Synology Photos → Slideshow** to mix videos into the album order, including video-only albums. Videos always play without sound and advance when playback finishes. They pause while the screen is off; dismissing and reopening the screensaver restarts the current video. The layout setting applies to videos too; photo transitions and Ken Burns apply only to photos. Videos are downloaded from the NAS into a temporary file before playback, limited to **256 MiB per video**, and removed when replaced, reconfigured or stopped. Downloads must be allowed by the sharing link. Playback uses Android’s built-in codecs; MP4 with H.264 is a widely supported choice. Unplayable videos are skipped with a status message. The plugin does not transcode videos.
 
-For the sharpest display, choose **Fit whole photo** and **Photo motion → None** to avoid enlarging cropped or zoomed photos. **Transition → None** allows the most image detail. The plugin status shows the displayed resolution, such as **1707 × 1280 px**. The source preview's resolution still limits the detail available; this plugin does not download full-resolution originals.
+Live Photos are displayed as still images. With **Include videos** off, videos are skipped. The slideshow requests Synology's largest available preview, including previews for formats such as HEIC. Photos retain up to 1920 pixels on the longest side, with high-quality WebP compression and gradual resizing when needed to fit the screensaver. The current photo gets priority within the image budget; the outgoing photo is reduced only when a transition needs more space. With **Transition → None**, the current photo gets the entire budget. Previews that already fit are displayed unchanged. Albums must contain fewer than 50,000 total items.
+
+For the sharpest display, choose **Fit whole photo** and **Photo motion → None** to avoid enlarging cropped or zoomed photos. **Transition → None** allows the most image detail. The plugin status shows the displayed resolution, such as **1707 × 1280 px**. The source preview's resolution still limits the detail available; photos use previews rather than full-resolution originals. Enabled videos use their original files.
 
 ## Troubleshooting
 
@@ -79,7 +82,8 @@ Read the plugin's status in **Plugin Manager → Synology Photos**. The Remote A
 | Hostname cannot be resolved / cannot connect / timeout | Open the same link on the kiosk. Check Wi-Fi, DNS, NAS address, port, firewall and reverse-proxy routing. Slow remote connections may need a faster route. |
 | HTTPS certificate could not be verified | Use a trusted certificate and its matching hostname. Self-signed or mismatched certificates are not bypassed. HTTP can be used on a trusted local network if the host app permits it, but sends the link, password and photos unencrypted. |
 | Redirect / web page / invalid JSON | Use the final direct Photos URL. Configure the proxy to forward the Photos `webapi/entry.cgi` routes as well as the web UI. API requests do not follow redirects. |
-| No photos with thumbnails | Add photos to the selected album, wait for Synology to finish indexing and thumbnail generation, then run **Reconnect and refresh album**. Video-only albums cannot be displayed. |
+| No photos with thumbnails | Add photos to the selected album, wait for Synology to finish indexing and thumbnail generation, then run **Reconnect and refresh album**. For a video-only album, turn on **Include videos**. |
+| Video cannot play | Allow downloads in the album sharing settings, use videos no larger than 256 MiB, and check that Android supports their format. The plugin skips failed videos and retries album access automatically. |
 | Photos look pixelated or soft | Update the plugin to 0.2.2 or newer and use **Reconnect and refresh album**. Check the pixel dimensions in the plugin status. **Fit whole photo** and **Photo motion → None** avoid enlargement; **Transition → None** provides the largest image budget. If dimensions remain small, check Synology thumbnail generation and compare the album in Synology Photos. |
 | NAS temporarily unavailable | The last loaded photo remains visible. The plugin retries automatically while the slideshow is active. Use **Reconnect and refresh album** to check immediately. |
 | Screensaver is black / mode is missing | Enable both Plugin Manager and this plugin, confirm it connects, and select **Album (Synology Photos)**. Check your KS build supports plugin screensavers. |
@@ -92,7 +96,7 @@ Photos are fetched directly from your NAS. Photos and credentials are not sent t
 
 A sharing link grants access to its album. Treat the link and optional password as secrets. **Both are saved as ordinary Kiosk Satellite settings and are visible in the plugin settings.** Protect access to Remote Admin and any backups containing these settings. Do not enter your DSM password. Revoke the link in Synology Photos when it is no longer needed.
 
-The plugin keeps photos in memory and creates no photo cache on disk. A photo already loaded can remain visible during a connection interruption, but starting the plugin again requires access to the NAS. Disabling it stops requests and removes its screensaver. Kiosk Satellite removes the plugin's saved settings on uninstall.
+The plugin keeps photos in memory and creates no photo cache on disk. Enabled videos use a temporary file in Android’s app cache, removed when replaced or when the plugin is reconfigured or stopped. An abrupt app termination may leave a temporary file until Android clears the cache. A photo already loaded can remain visible during a connection interruption, but starting the plugin again requires access to the NAS. Disabling it stops requests and removes its screensaver. Kiosk Satellite removes the plugin's saved settings on uninstall.
 
 Install only plugins you trust: they run inside Kiosk Satellite with its Android permissions.
 

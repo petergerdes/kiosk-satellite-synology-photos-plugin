@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.request
+from android_sdk import android_platform
 
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
@@ -31,13 +32,15 @@ def tool(name):
 sources = [*sorted((root / 'sdk/src').rglob('*.java')),
            *sorted((root / 'src').rglob('*.java')),
            *sorted((root / 'tests').rglob('*.java'))]
+sdk_root = Path(os.environ.get('ANDROID_HOME', os.environ.get('ANDROID_SDK_ROOT', str(Path.home() / 'android-sdk'))))
+platform = android_platform(sdk_root)
 with tempfile.TemporaryDirectory(prefix='synology-plugin-test-') as directory:
-    subprocess.run([tool('javac'), '--release', '8', '-cp', str(json_jar), '-d', directory, *map(str, sources)], check=True)
-    subprocess.run([tool('java'), '-ea', '-cp', os.pathsep.join([directory, str(json_jar)]),
+    subprocess.run([tool('javac'), '--release', '8', '-cp', os.pathsep.join([str(json_jar), str(platform)]), '-d', directory, *map(str, sources)], check=True)
+    subprocess.run([tool('java'), '-ea', '-cp', os.pathsep.join([directory, str(json_jar), str(platform)]),
                     'io.github.petergerdes.kiosk.synology.PluginTest',
                     *([str(args.live_config.resolve())] if args.live_config else [])], check=True)
     if args.preview:
-        subprocess.run([tool('java'), '-cp', os.pathsep.join([directory, str(json_jar)]),
+        subprocess.run([tool('java'), '-cp', os.pathsep.join([directory, str(json_jar), str(platform)]),
                         'io.github.petergerdes.kiosk.synology.PluginTest', '--preview', str(root / '.cache/preview')], check=True)
 
 for check in ['test_android_sdk.py', 'test_plugin_manifest.py', 'test_plugin_assets.py']:

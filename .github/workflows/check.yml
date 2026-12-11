@@ -13,4 +13,8 @@ jobs:
           java-version: '21'
       - uses: android-actions/setup-android@v4
       - run: sdkmanager 'platforms;android-35'
+      - uses: actions/cache@v4
+        with:
+          path: .cache/json-20240303.jar
+          key: test-json-jar-20240303
       - run: python3 tools/test.py

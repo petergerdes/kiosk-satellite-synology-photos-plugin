@@ -29,6 +29,11 @@ jobs:
         uses: android-actions/setup-android@v4
       - name: Install Android build tools
         run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Cache test JSON jar
+        uses: actions/cache@v4
+        with:
+          path: .cache/json-20240303.jar
+          key: test-json-jar-20240303
       - name: Test
         run: python3 tools/test.py
       - name: Build

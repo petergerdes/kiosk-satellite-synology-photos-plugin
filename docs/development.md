@@ -26,8 +26,9 @@ The JVM test runner downloads a pinned `org.json` test-only jar from Maven Centr
 | --- | --- |
 | `src/.../SynologyClient.java` | Sharing-link parsing, sharing login, per-client cookies, paginated media listing and bounded thumbnail/video downloads. |
 | `src/.../SynologyPhotosPlugin.java` | KS lifecycle, cancellable worker, visibility events, slideshow ordering, retries and status. |
-| `src/.../PhotoHtml.java` | Responsive HTML with embedded photos, fade/slide transitions and Ken Burns motion. |
-| `src/.../VideoRenderer.java` | Native, always-muted Android video playback, fit/fill, visibility and player cleanup. |
+| `src/.../PhotoHtml.java` | Responsive HTML with embedded photos, blurred backgrounds, fade/slide transitions and Ken Burns motion. |
+| `src/.../PhotoLayout.java` | Shared `fit` setting mapping for fit-on-black, fit-with-blurred-background and fill layouts. |
+| `src/.../VideoRenderer.java` | Native, always-muted Android video playback, fit/blur/fill layouts, visibility and player cleanup. |
 | `src/.../PhotoEncoder.java` | Android bitmap decoding, downsampling and WebP compression to fit the renderer budget. |
 | `kiosk-satellite-plugin.json` | Identity, capabilities, setup settings and refresh command. |
 | `sdk/src/` | Official compile-time SDK interfaces. |

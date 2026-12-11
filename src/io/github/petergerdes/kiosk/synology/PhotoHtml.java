@@ -29,26 +29,36 @@ final class PhotoHtml {
             : "None".equals(settings.get("transition")) ? "none" : "fade";
         if ((long) image.bytes.length + (previous == null || "none".equals(transition) ? 0 : previous.bytes.length)
                 > MAX_IMAGE_BYTES) throw new IllegalArgumentException("Photos exceed renderer budget");
+        PhotoLayout layout = PhotoLayout.fromSettings(settings);
+        boolean blur = layout == PhotoLayout.BLUR;
         boolean motion = "Ken Burns".equals(settings.get("motion"));
         double duration = number(settings.get("transitionSeconds"), 1, 0.2, 3);
         double interval = number(settings.get("intervalSeconds"), 30, 5, 300);
         String outgoing = previous == null || "none".equals(transition) ? ""
-            : "<div class=\"previous\" aria-hidden=\"true\">" + img(previous, "")
-                + location(previousLocation, settings) + "</div>";
-        String body = "<main class=\"" + transition + (motion ? " motion" : "") + "\" style=\"--transition:"
-            + duration + "s;--interval:" + interval + "s\">" + outgoing
-            + "<div class=\"incoming\">" + img(image, "current") + location(location, settings) + "</div></main>"
-            + "<script>const images=document.querySelectorAll('img');"
+            : "<div class=\"previous\" aria-hidden=\"true\">" + layer(previous, "", blur, previousLocation, settings) + "</div>";
+        String body = "<main class=\"" + transition + (motion ? " motion" : "") + (blur ? " blur" : "")
+            + "\" style=\"--transition:" + duration + "s;--interval:" + interval + "s\">" + outgoing
+            + "<div class=\"incoming\">" + layer(image, "current", blur, location, settings) + "</div></main>"
+            + "<script>"
+            + (blur ? "const bgs=document.querySelectorAll('.bg');"
+                + "for(let i=0;i<bgs.length;i++)bgs[i].src=bgs[i].nextElementSibling.src;" : "")
+            + "const images=document.querySelectorAll('img');"
             + "function start(){for(let i=0;i<images.length;i++)if(!images[i].complete||!images[i].naturalWidth)return;"
             + "document.querySelector('main').classList.add('ready')}"
             + "for(let i=0;i<images.length;i++)images[i].addEventListener('load',start,{once:true});start();</script>";
-        return document(body, "Fill screen".equals(settings.get("fit")));
+        return document(body, layout);
+    }
+
+    private static String layer(SynologyClient.Image image, String id, boolean blur,
+            String location, Map<String, Object> settings) {
+        return (blur ? "<img class=\"bg\" aria-hidden=\"true\" alt=\"\">" : "")
+            + img(image, id) + location(location, settings);
     }
 
     private static String img(SynologyClient.Image image, String id) {
         if (image.bytes.length > MAX_IMAGE_BYTES) throw new IllegalArgumentException("Photo exceeds renderer budget");
         if (!image.mime.matches("image/(jpeg|png|webp)")) throw new IllegalArgumentException("Unsupported image type");
-        return "<img" + (id.isEmpty() ? "" : " id=\"" + id + "\"") + " alt=\"Album photo\" src=\"data:"
+        return "<img" + (id.isEmpty() ? "" : " id=\"" + id + "\"") + " class=\"fg\" alt=\"Album photo\" src=\"data:"
             + image.mime + ";base64," + Base64.encodeToString(image.bytes, Base64.NO_WRAP) + "\">";
     }
 
@@ -58,7 +68,7 @@ final class PhotoHtml {
     }
 
     static String message(String text) {
-        return document("<p>" + escape(text) + "</p>", false);
+        return document("<p>" + escape(text) + "</p>", PhotoLayout.FIT);
     }
 
     private static String location(String text, Map<String, Object> settings) {
@@ -70,27 +80,31 @@ final class PhotoHtml {
         return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
     }
 
-    private static String document(String body, boolean fill) {
+    private static String document(String body, PhotoLayout layout) {
+        boolean fill = layout == PhotoLayout.FILL;
+        boolean blur = layout == PhotoLayout.BLUR;
         return "<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
             + "<style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#000;color:#ddd}"
             + "body{display:flex;align-items:center;justify-content:center;font:20px sans-serif;text-align:center}"
             + "main{position:relative;width:100%;height:100%;overflow:hidden}"
-            + ".previous,.incoming{position:absolute;top:0;left:0;width:100%;height:100%;background:#000}"
+            + ".previous,.incoming{position:absolute;top:0;left:0;width:100%;height:100%;background:#000;overflow:hidden}"
             + ".incoming{opacity:0}.ready .incoming{opacity:1}"
-            + "img{width:100%;height:100%;object-fit:" + (fill ? "cover" : "contain") + "}"
-            + ".location{position:absolute;left:24px;right:24px;bottom:24px;text-align:left;color:#fff;"
+            + (blur ? ".bg{position:absolute;top:-10%;left:-10%;width:120%;height:120%;object-fit:cover;"
+                + "-webkit-filter:blur(28px) brightness(.6);filter:blur(28px) brightness(.6);pointer-events:none}" : "")
+            + ".fg{position:relative;display:block;width:100%;height:100%;object-fit:" + (fill ? "cover" : "contain") + "}"
+            + ".location{position:absolute;z-index:1;left:24px;right:24px;bottom:24px;text-align:left;color:#fff;"
             + "font:italic 28px/1.3 Georgia,'Times New Roman',serif;text-shadow:0 2px 4px #000,0 0 12px #000;"
             + "overflow-wrap:break-word;pointer-events:none}"
             + "@media(max-width:600px){.location{left:16px;right:16px;bottom:16px;font-size:22px}}"
             + ".ready.fade .incoming{animation:fade-in var(--transition) ease-in-out both}"
             + ".ready.slide .incoming{animation:slide-in var(--transition) ease-in-out both}"
-            + ".ready.motion .incoming img{animation:ken-burns var(--interval) linear both}"
-            + ".motion .previous img{transform:scale(1.12) translate(1%,-1%)}"
+            + ".ready.motion .incoming .fg{animation:ken-burns var(--interval) linear both}"
+            + ".motion .previous .fg{transform:scale(1.12) translate(1%,-1%)}"
             + "@keyframes fade-in{from{opacity:0}to{opacity:1}}"
             + "@keyframes slide-in{from{transform:translateX(100%)}to{transform:translateX(0)}}"
             + "@keyframes ken-burns{from{transform:scale(1.02) translate(-1%,1%)}to{transform:scale(1.12) translate(1%,-1%)}}"
-            + "@media(prefers-reduced-motion:reduce){.ready .incoming,.ready.motion .incoming img{animation:none}"
-            + ".motion .previous img{transform:none}}"
+            + "@media(prefers-reduced-motion:reduce){.ready .incoming,.ready.motion .incoming .fg{animation:none}"
+            + ".motion .previous .fg{transform:none}}"
             + "p{padding:24px;max-width:36em}</style></head><body>" + body + "</body></html>";
     }
 }

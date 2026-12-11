@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "synology-photos",
   "name": "Synology Photos",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "apiVersion": 1,
   "minAndroidSdk": 24,
   "minAppVersion": "2026.10.35",
@@ -108,10 +108,11 @@
       "default": "Fit whole photo",
       "options": [
         "Fit whole photo",
+        "Fit with blurred background",
         "Fill screen"
       ],
       "group": "Slideshow",
-      "description": "Fit keeps the entire photo on a black background. Fill crops the edges to fill the available space."
+      "description": "Fit keeps the entire photo or video on a black background. Fit with blurred background shows the full photo or video over a blurred copy of itself (ideal for portrait media on landscape screens). Fill crops the edges to fill the available space."
     },
     {
       "key": "showLocation",

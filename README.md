@@ -49,7 +49,7 @@ Short links and QuickConnect landing pages are not resolved automatically. Open 
 | Transition | Fade | Choose **None**, **Fade**, or **Slide** between photos. |
 | Transition duration | 1 second | Choose 0.2–3 seconds for fades and slides. |
 | Photo motion | None | Choose **Ken Burns** for a slow pan and zoom while each photo is displayed. Works with any transition. |
-| Photo layout | Fit whole photo | Keep the entire photo on black, or choose **Fill screen** to crop the edges. |
+| Photo layout | Fit whole photo | Keep the entire photo or video on black, choose **Fit with blurred background** to show the full photo or video over a blurred copy of itself (ideal for portrait media on landscape screens), or choose **Fill screen** to crop the edges. |
 | Show photo location | Off | Show the photo's location in the bottom-left corner in italic Georgia, with a serif fallback when Georgia is unavailable. Photos without a location have no label. |
 | Check for album changes | 15 minutes | Refresh the album list every 1–120 minutes while the slideshow is active. |
 | Reconnect and refresh album | Action | Recheck access and load a fresh photo immediately. Assign it to a gesture, drawer shortcut, or Home Assistant button through KS if desired. |
@@ -66,7 +66,7 @@ Enable **Include videos** in **Plugin Manager → Synology Photos → Slideshow*
 
 Live Photos are displayed as still images. With **Include videos** off, videos are skipped. The slideshow requests Synology's largest available preview, including previews for formats such as HEIC. Photos retain up to 1920 pixels on the longest side, with high-quality WebP compression and gradual resizing when needed to fit the screensaver. The current photo gets priority within the image budget; the outgoing photo is reduced only when a transition needs more space. With **Transition → None**, the current photo gets the entire budget. Previews that already fit are displayed unchanged. Albums must contain fewer than 50,000 total items.
 
-For the sharpest display, choose **Fit whole photo** and **Photo motion → None** to avoid enlarging cropped or zoomed photos. **Transition → None** allows the most image detail. The plugin status shows the displayed resolution, such as **1707 × 1280 px**. The source preview's resolution still limits the detail available; photos use previews rather than full-resolution originals. Enabled videos prefer Synology's converted H.264 stream and fall back to original files when needed.
+For the sharpest display, choose **Fit whole photo** or **Fit with blurred background** with **Photo motion → None** to avoid enlarging cropped or zoomed photos. **Transition → None** allows the most image detail. The plugin status shows the displayed resolution, such as **1707 × 1280 px**. The source preview's resolution still limits the detail available; photos use previews rather than full-resolution originals. Enabled videos prefer Synology's converted H.264 stream and fall back to original files when needed.
 
 ## Troubleshooting
 

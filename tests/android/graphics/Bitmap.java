@@ -20,6 +20,12 @@ public final class Bitmap {
         return new Bitmap(new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB));
     }
     public void setPixel(int x, int y, int color) { image.setRGB(x, y, color); }
+    public void getPixels(int[] pixels, int offset, int stride, int x, int y, int width, int height) {
+        image.getRGB(x, y, width, height, pixels, offset, stride);
+    }
+    public void setPixels(int[] pixels, int offset, int stride, int x, int y, int width, int height) {
+        image.setRGB(x, y, width, height, pixels, offset, stride);
+    }
     public int getWidth() { return image.getWidth(); }
     public int getHeight() { return image.getHeight(); }
     public static Bitmap createScaledBitmap(Bitmap source, int width, int height, boolean filter) {

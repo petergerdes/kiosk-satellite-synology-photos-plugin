@@ -45,6 +45,7 @@ public final class PluginTest {
             return;
         }
         linksAndRenderer();
+        blurredBackground();
         locationLabels();
         imageBudget();
         orderAndEffects();
@@ -117,7 +118,90 @@ public final class PluginTest {
                 PhotoHtml.photo(first, second, settings, "Amsterdam, Netherlands", "Lisbon, Portugal")
                     .getBytes(StandardCharsets.UTF_8));
         }
+        SynologyClient.Image portrait = illustration(true, 800, 1200);
+        settings.put("fit", PhotoLayout.BLUR.setting);
+        settings.put("transition", "Fade");
+        Files.write(folder.resolve("portrait-blur.html"),
+            PhotoHtml.photo(first, portrait, settings, "Amsterdam, Netherlands", "Kyoto, Japan")
+                .getBytes(StandardCharsets.UTF_8));
         System.out.println("Synthetic transition previews generated.");
+    }
+
+    static void blurredBackground() {
+        assert PhotoLayout.fromSetting(null) == PhotoLayout.FIT;
+        assert PhotoLayout.fromSetting("Fit whole photo") == PhotoLayout.FIT;
+        assert PhotoLayout.fromSetting("Fit with blurred background") == PhotoLayout.BLUR;
+        assert PhotoLayout.fromSetting("Fill screen") == PhotoLayout.FILL;
+        assert PhotoLayout.fromSetting("unknown") == PhotoLayout.FIT;
+
+        SynologyClient.Image image = new SynologyClient.Image(JPEG, "image/jpeg");
+        Map<String, Object> settings = settings("");
+        assert !PhotoHtml.photo(image, image, settings).contains("class=\"bg\"");
+        settings.put("fit", "Fill screen");
+        assert !PhotoHtml.photo(image, image, settings).contains("class=\"bg\"");
+
+        settings.put("fit", PhotoLayout.BLUR.setting);
+        settings.put("transition", "Fade");
+        settings.put("motion", "Ken Burns");
+        settings.put("showLocation", true);
+        String html = PhotoHtml.photo(image, image, settings, "Old place", "New place");
+        assert html.contains("class=\"fade motion blur\"") && html.contains("class=\"bg\"") && html.contains("class=\"fg\"");
+        assert html.contains("object-fit:contain") && html.contains("filter:blur(28px)") && html.contains("-webkit-filter:blur(28px)");
+        assert html.contains("bgs[i].src=bgs[i].nextElementSibling.src");
+        assert html.contains(".ready.motion .incoming .fg{animation:ken-burns");
+        assert countOccurrences(html, "data:image/jpeg;base64,") == 2 : "Blur background must not duplicate base64 payloads";
+
+        settings.put("transition", "None");
+        String single = PhotoHtml.photo(image, image, settings, "Old place", "New place");
+        assert countOccurrences(single, "class=\"bg\"") == 1 && countOccurrences(single, "data:image/jpeg;base64,") == 1;
+
+        // Worst-case two-photo transition with blurred backgrounds and max-length location labels fits KS's 512 KiB limit.
+        settings.put("transition", "Fade");
+        String maxLabel = SynologyClient.location(new JSONObject().put("city", String.join("", Collections.nCopies(500, "<&é"))));
+        SynologyClient.Image incoming = new SynologyClient.Image(new byte[PhotoHtml.TRANSITION_IMAGE_BYTES], "image/jpeg");
+        SynologyClient.Image outgoing = new SynologyClient.Image(new byte[PhotoHtml.MAX_IMAGE_BYTES - incoming.bytes.length], "image/jpeg");
+        assert PhotoHtml.photo(outgoing, incoming, settings, maxLabel, maxLabel)
+            .getBytes(StandardCharsets.UTF_8).length < 524288 : "Blurred two-photo transition exceeds KS limit";
+
+        // Video background blur helper: preserves solid hues darkened, detects dark frames, blurs sharp edges, handles 1x1.
+        int[] black = new int[16];
+        Arrays.fill(black, 0xff000000);
+        assert VideoRenderer.blurAndDarken(black, 4, 4, VideoRenderer.BLUR_RADIUS, VideoRenderer.BLUR_BRIGHTNESS) == 0;
+
+        int[] solid = new int[36];
+        Arrays.fill(solid, 0xffc86432);
+        int solidLuma = VideoRenderer.blurAndDarken(solid, 6, 6, VideoRenderer.BLUR_RADIUS, VideoRenderer.BLUR_BRIGHTNESS);
+        assert solidLuma > 100 && solidLuma < 150;
+        for (int argb : solid) {
+            assert (argb >>> 24) == 0xff;
+            int r = (argb >>> 16) & 0xff, g = (argb >>> 8) & 0xff, b = argb & 0xff;
+            assert Math.abs(r - Math.round(200 * VideoRenderer.BLUR_BRIGHTNESS)) <= 2;
+            assert Math.abs(g - Math.round(100 * VideoRenderer.BLUR_BRIGHTNESS)) <= 2;
+            assert Math.abs(b - Math.round(50 * VideoRenderer.BLUR_BRIGHTNESS)) <= 2;
+        }
+
+        int width = 20, height = 10;
+        int[] edge = new int[width * height];
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) edge[y * width + x] = x < width / 2 ? 0xffffffff : 0xff000000;
+        }
+        int edgeLuma = VideoRenderer.blurAndDarken(edge, width, height, VideoRenderer.BLUR_RADIUS, VideoRenderer.BLUR_BRIGHTNESS);
+        assert edgeLuma >= 120 && edgeLuma <= 135;
+        int leftR = (edge[0] >>> 16) & 0xff;
+        int midLeftR = (edge[width / 2 - 1] >>> 16) & 0xff;
+        int midRightR = (edge[width / 2] >>> 16) & 0xff;
+        int rightR = (edge[width - 1] >>> 16) & 0xff;
+        assert leftR > midLeftR && midLeftR > midRightR && midRightR > rightR && rightR == 0 : "Edge was not smoothly blurred";
+
+        int[] singlePixel = new int[]{0xff646464};
+        assert VideoRenderer.blurAndDarken(singlePixel, 1, 1, VideoRenderer.BLUR_RADIUS, VideoRenderer.BLUR_BRIGHTNESS) == 100;
+        assert ((singlePixel[0] >>> 16) & 0xff) >= 58 && ((singlePixel[0] >>> 16) & 0xff) <= 62;
+    }
+
+    private static int countOccurrences(String text, String needle) {
+        int count = 0, from = 0;
+        while ((from = text.indexOf(needle, from)) != -1) { count++; from += needle.length(); }
+        return count;
     }
 
     static void locationLabels() {
@@ -171,17 +255,26 @@ public final class PluginTest {
     }
 
     static SynologyClient.Image illustration(boolean second) throws Exception {
-        java.awt.image.BufferedImage image = new java.awt.image.BufferedImage(1200, 800, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        return illustration(second, 1200, 800);
+    }
+
+    static SynologyClient.Image illustration(boolean second, int width, int height) throws Exception {
+        java.awt.image.BufferedImage image = new java.awt.image.BufferedImage(width, height, java.awt.image.BufferedImage.TYPE_INT_RGB);
         java.awt.Graphics2D graphics = image.createGraphics();
         graphics.setPaint(new java.awt.GradientPaint(0, 0, new java.awt.Color(second ? 0xD99666 : 0x386B85),
-            0, 800, new java.awt.Color(second ? 0x453849 : 0xA6C4C2)));
-        graphics.fillRect(0, 0, 1200, 800);
+            0, height, new java.awt.Color(second ? 0x453849 : 0xA6C4C2)));
+        graphics.fillRect(0, 0, width, height);
         graphics.setColor(new java.awt.Color(second ? 0xF5D89D : 0xE9E6CB));
-        graphics.fillOval(second ? 820 : 200, 120, 120, 120);
+        int sun = Math.min(width, height) / 6;
+        graphics.fillOval(second ? width * 2 / 3 : width / 6, height / 7, sun, sun);
         graphics.setColor(new java.awt.Color(second ? 0x594453 : 0x315B5A));
-        graphics.fillPolygon(new int[]{0, 300, 600, 950, 1200, 1200, 0}, new int[]{550, 320, 620, 380, 600, 800, 800}, 7);
+        graphics.fillPolygon(
+            new int[]{0, width / 4, width / 2, width * 4 / 5, width, width, 0},
+            new int[]{height * 11 / 16, height * 2 / 5, height * 3 / 4, height / 2, height * 3 / 4, height, height}, 7);
         graphics.setColor(new java.awt.Color(second ? 0x302B36 : 0x213C3B));
-        graphics.fillPolygon(new int[]{0, 350, 650, 1000, 1200, 1200, 0}, new int[]{700, 580, 750, 550, 700, 800, 800}, 7);
+        graphics.fillPolygon(
+            new int[]{0, width / 3, width * 5 / 9, width * 5 / 6, width, width, 0},
+            new int[]{height * 7 / 8, height * 3 / 4, height * 15 / 16, height * 11 / 16, height * 7 / 8, height, height}, 7);
         graphics.dispose();
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         javax.imageio.ImageIO.write(image, "jpeg", out);
@@ -457,11 +550,13 @@ public final class PluginTest {
         Map<String, Object> config = settings(nas.link());
         config.put("includeVideos", true);
         config.put("showLocation", true);
+        config.put("fit", PhotoLayout.BLUR.setting);
         int downloads = nas.videoDownloads.get();
         plugin.start(host, config);
         try {
             await(() -> host.video != null, 5000);
             VideoRenderer first = host.video;
+            assert first.layout == PhotoLayout.BLUR : "Video renderer did not receive blurred layout setting";
             assert !host.error && host.status.contains("Video (muted)");
             assert first.file.exists() && nas.videoDownloads.get() == downloads + 1;
             first.finished = true;

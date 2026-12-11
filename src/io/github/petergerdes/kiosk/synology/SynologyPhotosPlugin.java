@@ -224,7 +224,7 @@ public final class SynologyPhotosPlugin implements KioskPlugin {
                     synchronized (SynologyPhotosPlugin.this) {
                         if (session != this || host == null) { downloaded.file.delete(); return; }
                         boolean nowShowing = visible();
-                        VideoRenderer next = new VideoRenderer(downloaded.file, "Fill screen".equals(renderSettings.get("fit")),
+                        VideoRenderer next = new VideoRenderer(downloaded.file, PhotoLayout.fromSettings(renderSettings),
                             Boolean.TRUE.equals(renderSettings.get("showLocation")) ? photo.location : "",
                             nowShowing, downloaded.source, SynologyPhotosPlugin.this::log);
                         try {

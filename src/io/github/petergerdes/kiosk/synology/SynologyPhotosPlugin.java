@@ -117,6 +117,14 @@ public final class SynologyPhotosPlugin implements KioskPlugin {
             error ? "Album needs attention" : "" + message.substring(0, Math.min(80, message.length())));
     }
 
+    private void log(String message) {
+        PluginHost current;
+        synchronized (this) { current = host; }
+        if (current != null) {
+            try { current.log(message); } catch (RuntimeException ignored) { }
+        }
+    }
+
     private boolean visible() {
         return active && screenOn && (view == null || MODE.equals(view));
     }
@@ -187,7 +195,11 @@ public final class SynologyPhotosPlugin implements KioskPlugin {
                     video.close();
                     videoRenderer = null;
                     nextSlide = 0;
-                    if (video.failed) throw new java.io.IOException("Unable to play this video. Check sharing download permission and Android codec support. Skipping it.");
+                    if (video.failed) {
+                        String detail = video.failureReason.isEmpty() ? "" : " (" + video.failureReason + ")";
+                        throw new java.io.IOException("Unable to play this video" + detail
+                            + ". Check video conversion in Synology Photos and device codec support. Skipping it.");
+                    }
                 }
                 if (updating) {
                     client.login();
@@ -207,16 +219,21 @@ public final class SynologyPhotosPlugin implements KioskPlugin {
                 SynologyClient.Photo photo = photos.get(index++);
                 if (index == photos.size()) { index = 0; }
                 if (photo.video) {
-                    VideoRenderer next = new VideoRenderer(client.video(photo), "Fill screen".equals(renderSettings.get("fit")),
-                        Boolean.TRUE.equals(renderSettings.get("showLocation")) ? photo.location : "", showing);
+                    SynologyClient.Video downloaded = client.downloadVideo(photo);
+                    log("Video loaded: " + downloaded.source + ", " + Math.max(1, downloaded.file.length() / 1024) + " KiB");
                     synchronized (SynologyPhotosPlugin.this) {
-                        if (session != this || host == null) { next.close(); return; }
+                        if (session != this || host == null) { downloaded.file.delete(); return; }
+                        boolean nowShowing = visible();
+                        VideoRenderer next = new VideoRenderer(downloaded.file, "Fill screen".equals(renderSettings.get("fit")),
+                            Boolean.TRUE.equals(renderSettings.get("showLocation")) ? photo.location : "",
+                            nowShowing, downloaded.source, SynologyPhotosPlugin.this::log);
                         try {
                             host.publishScreensaverView(KEY, "Album", next);
                         } catch (UnsupportedOperationException | LinkageError olderHost) {
                             next.close();
                             throw new java.io.IOException("Video playback requires Kiosk Satellite 2026.10.35 or newer. Update the kiosk or turn off Include videos.");
                         } catch (RuntimeException error) { next.close(); throw error; }
+                        showing = nowShowing;
                         videoRenderer = next;
                         previousImage = null;
                         previousLocation = "";

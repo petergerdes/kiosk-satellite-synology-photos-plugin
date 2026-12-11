@@ -379,15 +379,56 @@ public final class PluginTest {
     static void videos(Nas nas) throws Exception {
         File temp = new File(System.getProperty("java.io.tmpdir"));
         List<String> before = Arrays.asList(temp.list((dir, name) -> name.startsWith("synology-video-")));
+        assert SynologyClient.streamQuality(null).isEmpty();
+        assert SynologyClient.streamQuality(new JSONArray()).isEmpty();
+        assert SynologyClient.streamQuality(new JSONArray()
+            .put(new JSONObject().put("quality", "orig_h264").put("metadata", new JSONObject().put("video_codec", "h264")))
+            .put(new JSONObject().put("quality", "high").put("metadata", new JSONObject().put("video_codec", "h264")))).equals("high");
+        assert SynologyClient.streamQuality(new JSONArray()
+            .put(new JSONObject().put("quality", "orig_h264").put("metadata", new JSONObject().put("video_codec", "h264")))).equals("orig_h264");
+        assert SynologyClient.streamQuality(new JSONArray()
+            .put(new JSONObject().put("quality", "high").put("metadata", new JSONObject().put("video_codec", "hevc")))
+            .put(new JSONObject().put("quality", "medium").put("metadata", new JSONObject().put("video_codec", "h264")))).equals("medium");
+
         try (SynologyClient client = new SynologyClient(nas.link(), PASSWORD)) {
             client.login();
             List<SynologyClient.Photo> items = client.listPhotos(true, true);
+            assert nas.lastAdditional.equals("[\"thumbnail\",\"address\",\"video_convert\"]");
             assert items.size() == 101 && items.get(1).video && !items.get(100).video;
             assert items.get(1).location.equals("Amsterdam, Netherlands");
-            assert items.get(2).cacheKey.isEmpty() : "Videos must not require a thumbnail";
-            File file = client.video(items.get(1));
-            assert Arrays.equals(Files.readAllBytes(file.toPath()), Nas.VIDEO);
-            assert file.delete();
+            assert items.get(1).unitId == 100 && items.get(1).streamQuality.equals("high");
+            assert items.get(2).cacheKey.isEmpty() && items.get(2).streamQuality.isEmpty() : "Videos must not require a thumbnail or conversion";
+
+            // Converted video prefers SYNO.Foto.Streaming v2 H.264 MP4 over raw original.
+            SynologyClient.Video streamed = client.downloadVideo(items.get(1));
+            assert streamed.source.equals("stream(high)");
+            assert Arrays.equals(Files.readAllBytes(streamed.file.toPath()), Nas.STREAM_VIDEO);
+            assert streamed.file.delete();
+
+            // Older DSM without Streaming v2 falls back to Streaming v1.
+            nas.failStreamV2 = true;
+            try {
+                SynologyClient.Video v1 = client.downloadVideo(items.get(1));
+                assert Arrays.equals(Files.readAllBytes(v1.file.toPath()), Nas.STREAM_VIDEO);
+                assert v1.file.delete();
+            } finally { nas.failStreamV2 = false; }
+
+            // Unavailable conversions fall back to SYNO.Foto.Download.
+            nas.failStreamV2 = true;
+            nas.failStreamV1 = true;
+            try {
+                SynologyClient.Video original = client.downloadVideo(items.get(1));
+                assert original.source.equals("original");
+                assert Arrays.equals(Files.readAllBytes(original.file.toPath()), Nas.VIDEO);
+                assert original.file.delete();
+            } finally { nas.failStreamV2 = false; nas.failStreamV1 = false; }
+
+            // Unconverted video goes directly to SYNO.Foto.Download; JSON refusal (error 804) is rejected.
+            nas.refuseDownload = true;
+            try { client.video(items.get(2)); throw new AssertionError("Accepted JSON error as video"); }
+            catch (IOException expected) { assert expected.getMessage().contains("804"); }
+            finally { nas.refuseDownload = false; }
+
             nas.oversizeVideo = true;
             try { client.video(items.get(1)); throw new AssertionError("Accepted oversized video"); }
             catch (IOException expected) { assert expected.getMessage().contains("too large"); }
@@ -436,9 +477,10 @@ public final class PluginTest {
             Thread.sleep(1200);
             assert host.video == second : "Screen-off must pause video rotation";
             plugin.onEvent("ks.screen.state", Collections.singletonMap("on", true));
+            second.failureReason = "video codec produced no frames (0x0)";
             second.failed = true;
             await(() -> host.error, 5000);
-            assert host.status.contains("Unable to play this video");
+            assert host.status.contains("Unable to play this video") && host.status.contains("no frames");
             assert !second.file.exists();
             plugin.execute("refresh", Collections.emptyMap());
             await(() -> host.video != second && !host.error, 5000);
@@ -494,7 +536,9 @@ public final class PluginTest {
         final AtomicInteger photos = new AtomicInteger();
         public void showWindow(String title, String message, String button) { throw new AssertionError("No overlay required"); }
         public void hideWindow() { }
-        public void log(String message) { throw new AssertionError("No secrets should be logged"); }
+        public void log(String message) {
+            assert !message.contains(PASSWORD) && !message.contains("sharing_sid") && !message.contains("album-token") : "Secrets must not be logged";
+        }
         public void subscribe(String event) { }
         public void executeCommand(String command, Map<String, Object> args, CommandCallback callback) {
             callback.onResult(true, "isScreenOn".equals(command), null);
@@ -518,13 +562,14 @@ public final class PluginTest {
 
     static final class Nas implements AutoCloseable {
         static final byte[] VIDEO = new byte[]{0, 0, 0, 20, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 0, 0, 'i', 's', 'o', 'm'};
+        static final byte[] STREAM_VIDEO = new byte[]{0, 0, 0, 20, 'f', 't', 'y', 'p', 'm', 'p', '4', '2', 0, 0, 0, 0, 'm', 'p', '4', '2'};
         final HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         final ExecutorService workers = Executors.newCachedThreadPool();
         final List<String> violations = new CopyOnWriteArrayList<>();
         final List<String> sizes = new CopyOnWriteArrayList<>();
         volatile CountDownLatch started = new CountDownLatch(1), release = new CountDownLatch(1);
         volatile boolean redirect, failImages, slowLogin, brokenFirst;
-        volatile boolean videoOnly, oversizeVideo, mixedPair;
+        volatile boolean videoOnly, oversizeVideo, mixedPair, failStreamV2, failStreamV1, refuseDownload;
         final AtomicInteger videoDownloads = new AtomicInteger();
         volatile String lastImageId = "", lastAdditional = "";
         Nas() throws IOException {
@@ -535,8 +580,10 @@ public final class PluginTest {
         String link() { return "http://127.0.0.1:" + server.getAddress().getPort() + "/photo/mo/sharing/album-token"; }
         void handle(HttpExchange exchange) throws IOException {
             try {
-                if (!"POST".equals(exchange.getRequestMethod())) violations.add("Unexpected method");
-                Map<String, String> params = decode(exchange);
+                boolean isGet = "GET".equals(exchange.getRequestMethod());
+                if (!isGet && !"POST".equals(exchange.getRequestMethod())) violations.add("Unexpected method");
+                Map<String, String> params = isGet ? decodeQuery(exchange.getRequestURI().getRawQuery()) : decode(exchange);
+                if (isGet && !"SYNO.Foto.Streaming".equals(params.get("api"))) violations.add("Unexpected GET API");
                 if ("SYNO.Core.Sharing.Login".equals(params.get("api"))) {
                     assert exchange.getRequestHeaders().getFirst("X-SYNO-SHARING") == null : "Sharing header must not route the core login";
                     if (!exchange.getRequestURI().getPath().equals("/photo/webapi/entry.cgi")) violations.add("Wrong login path");
@@ -560,26 +607,55 @@ public final class PluginTest {
                 if ("SYNO.Foto.Browse.Item".equals(params.get("api"))) {
                     assert params.get("limit").equals("100");
                     lastAdditional = params.get("additional");
-                    assert lastAdditional.equals("[\"thumbnail\"]") || lastAdditional.equals("[\"thumbnail\",\"address\"]");
+                    assert lastAdditional.equals("[\"thumbnail\"]")
+                        || lastAdditional.equals("[\"thumbnail\",\"address\"]")
+                        || lastAdditional.equals("[\"thumbnail\",\"video_convert\"]")
+                        || lastAdditional.equals("[\"thumbnail\",\"address\",\"video_convert\"]");
                     assert params.get("sort_by").equals("\"takentime\"") && params.get("passphrase").equals("\"album-token\"");
                     JSONArray items = new JSONArray();
                     if (mixedPair) {
                         assert params.get("offset").equals("0");
-                        items.put(photo(1)).put(photo(10).put("type", "video")).put(photo(2));
+                        items.put(photo(1)).put(video(10)).put(photo(2));
                     } else if (videoOnly) {
                         assert params.get("offset").equals("0");
-                        items.put(photo(10).put("type", "video"));
+                        items.put(video(10));
                     } else if (params.get("offset").equals("0")) {
                         items.put(photo(1));
-                        items.put(photo(10).put("type", "video"));
+                        items.put(video(10));
                         for (int i = 1; i < 99; i++) items.put(new JSONObject().put("id", i + 10).put("type", "video"));
                     } else { assert params.get("offset").equals("100"); items.put(photo(2).put("type", "live")); }
                     send(exchange, new JSONObject().put("success", true).put("data", new JSONObject().put("list", items))
                         .toString().getBytes(StandardCharsets.UTF_8));
+                } else if ("SYNO.Foto.Streaming".equals(params.get("api"))) {
+                    assert isGet : "Streaming must use GET";
+                    assert params.get("method").equals("streaming") && params.get("quality").equals("\"high\"");
+                    assert params.get("passphrase").equals("\"album-token\"") && params.get("_sharing_id").equals("album-token");
+                    if ("2".equals(params.get("version"))) {
+                        assert params.get("id").equals("100") && params.get("type").equals("\"unit\"") && params.get("cache_key").equals("\"cache-10\"");
+                        if (failStreamV2) {
+                            exchange.getResponseHeaders().set("Content-Type", "application/json");
+                            send(exchange, "{\"success\":false,\"error\":{\"code\":104}}".getBytes(StandardCharsets.UTF_8));
+                            return;
+                        }
+                    } else {
+                        assert params.get("version").equals("1") && params.get("id").equals("10") && params.get("type").equals("\"item\"");
+                        if (failStreamV1) { exchange.sendResponseHeaders(404, -1); return; }
+                    }
+                    if (oversizeVideo) exchange.sendResponseHeaders(200, (long) SynologyClient.MAX_VIDEO_BYTES + 1);
+                    else {
+                        exchange.getResponseHeaders().set("Content-Type", "video/mp4");
+                        videoDownloads.incrementAndGet();
+                        send(exchange, STREAM_VIDEO);
+                    }
                 } else if ("SYNO.Foto.Download".equals(params.get("api"))) {
-                    assert params.get("unit_id").equals("[10]") && params.get("cache_key").equals("\"cache-10\"");
-                    assert params.get("_sharing_id").equals("album-token");
+                    assert params.get("_sharing_id").equals("album-token") && params.get("passphrase").equals("\"album-token\"");
                     assert params.get("method").equals("download") && params.get("version").equals("1");
+                    if (refuseDownload) {
+                        exchange.getResponseHeaders().set("Content-Type", "application/json");
+                        send(exchange, "{\"success\":false,\"error\":{\"code\":804}}".getBytes(StandardCharsets.UTF_8));
+                        return;
+                    }
+                    assert params.get("unit_id").equals("[100]") && params.get("cache_key").equals("\"cache-10\"");
                     if (oversizeVideo) exchange.sendResponseHeaders(200, (long) SynologyClient.MAX_VIDEO_BYTES + 1);
                     else { videoDownloads.incrementAndGet(); send(exchange, VIDEO); }
                 } else if ("SYNO.Foto.Thumbnail".equals(params.get("api"))) {
@@ -602,12 +678,24 @@ public final class PluginTest {
             if (id == 1 || id == 10) additional.put("address", new JSONObject().put("city", "Amsterdam").put("country", "Netherlands"));
             return new JSONObject().put("id", id).put("type", "photo").put("additional", additional);
         }
+        JSONObject video(int id) {
+            JSONObject item = photo(id).put("type", "video");
+            JSONObject additional = item.getJSONObject("additional");
+            additional.getJSONObject("thumbnail").put("unit_id", id * 10);
+            additional.put("video_convert", new JSONArray()
+                .put(new JSONObject().put("quality", "high").put("metadata", new JSONObject().put("video_codec", "h264"))));
+            return item;
+        }
         Map<String, String> decode(HttpExchange exchange) throws IOException {
             ByteArrayOutputStream body = new ByteArrayOutputStream();
             byte[] buffer = new byte[1024]; int count;
             while ((count = exchange.getRequestBody().read(buffer)) != -1) body.write(buffer, 0, count);
+            return decodeQuery(new String(body.toByteArray(), StandardCharsets.UTF_8));
+        }
+        Map<String, String> decodeQuery(String query) throws IOException {
             Map<String, String> params = new HashMap<>();
-            for (String pair : new String(body.toByteArray(), StandardCharsets.UTF_8).split("&")) {
+            if (query == null || query.isEmpty()) return params;
+            for (String pair : query.split("&")) {
                 String[] parts = pair.split("=", 2);
                 params.put(URLDecoder.decode(parts[0], "UTF-8"), URLDecoder.decode(parts.length == 2 ? parts[1] : "", "UTF-8"));
             }

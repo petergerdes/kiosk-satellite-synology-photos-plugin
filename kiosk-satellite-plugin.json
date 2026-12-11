@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "synology-photos",
   "name": "Synology Photos",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "apiVersion": 1,
   "minAndroidSdk": 24,
   "minAppVersion": "2026.10.35",
@@ -49,7 +49,7 @@
       "title": "Include videos",
       "default": false,
       "group": "Slideshow",
-      "description": "Play album videos once without sound before advancing. Requires sharing permission to download videos and an Android-supported video format. Videos up to 256 MiB are downloaded temporarily for playback."
+      "description": "Play album videos once without sound before advancing. Prefers Synology Photos' H.264 converted video stream for broad device compatibility (including iPhone HEVC/HDR videos) and falls back to the original file (requiring download permission) when no conversion is available. Videos up to 256 MiB are downloaded temporarily for playback."
     },
     {
       "key": "order",

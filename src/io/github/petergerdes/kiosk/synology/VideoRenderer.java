@@ -18,22 +18,39 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 import me.jxl.kiosk.plugins.KsTheme;
 import me.jxl.kiosk.plugins.OverlayFactory;
 
 /** Native playback avoids the screensaver WebView's network and document limits. */
 final class VideoRenderer implements OverlayFactory, AutoCloseable {
+    private static final long PREPARE_TIMEOUT_MS = 20_000;
+    private static final long FIRST_FRAME_TIMEOUT_MS = 8_000;
+    private static final int MEDIA_INFO_VIDEO_NOT_PLAYING = 805;
+
     final File file;
+    final String source;
     private final boolean fill;
     private final String location;
+    private final Consumer<String> logger;
     private final List<PlaybackView> views = new ArrayList<>();
     private volatile boolean visible;
     private volatile boolean closed;
     volatile boolean finished;
     volatile boolean failed;
+    volatile String failureReason = "";
 
     VideoRenderer(File file, boolean fill, String location, boolean visible) {
-        this.file = file; this.fill = fill; this.location = location; this.visible = visible;
+        this(file, fill, location, visible, "", null);
+    }
+
+    VideoRenderer(File file, boolean fill, String location, boolean visible, String source, Consumer<String> logger) {
+        this.file = file;
+        this.fill = fill;
+        this.location = location;
+        this.visible = visible;
+        this.source = source == null ? "" : source;
+        this.logger = logger;
     }
 
     @Override public synchronized View create(Context context, KsTheme theme) {
@@ -60,14 +77,27 @@ final class VideoRenderer implements OverlayFactory, AutoCloseable {
         file.delete();
     }
 
+    private void log(String message) {
+        if (logger != null) logger.accept(message);
+    }
+
     private final class PlaybackView extends FrameLayout implements TextureView.SurfaceTextureListener {
         private final TextureView texture;
         private MediaPlayer player;
         private Surface surface;
         private boolean prepared;
+        private boolean started;
+        private boolean frameRendered;
         private int videoWidth, videoHeight;
-        private final Runnable timeout = () -> {
-            if (!prepared && player != null) fail();
+        private final Runnable prepareTimeout = () -> {
+            if (!prepared && !closed && !finished) {
+                fail(player == null ? "video surface did not initialize" : "video preparation timed out");
+            }
+        };
+        private final Runnable frameTimeout = () -> {
+            if (!frameRendered && !closed && !finished) {
+                fail("video codec produced no frames (" + videoWidth + "x" + videoHeight + ")");
+            }
         };
 
         PlaybackView(Context context) {
@@ -92,10 +122,11 @@ final class VideoRenderer implements OverlayFactory, AutoCloseable {
 
         @Override public void onSurfaceTextureAvailable(SurfaceTexture available, int width, int height) {
             if (closed) return;
+            release();
             try {
                 surface = new Surface(available);
                 player = new MediaPlayer();
-                // Mute before preparation or any possible start; never request audio focus.
+                // Mute before preparation and again when prepared; never request audio focus.
                 player.setVolume(0f, 0f);
                 player.setSurface(surface);
                 try (FileInputStream in = new FileInputStream(file)) {
@@ -103,25 +134,89 @@ final class VideoRenderer implements OverlayFactory, AutoCloseable {
                 }
                 player.setOnPreparedListener(media -> {
                     prepared = true;
-                    removeCallbacks(timeout);
-                    videoWidth = media.getVideoWidth(); videoHeight = media.getVideoHeight();
+                    removeCallbacks(prepareTimeout);
+                    media.setVolume(0f, 0f);
+                    videoWidth = media.getVideoWidth();
+                    videoHeight = media.getVideoHeight();
+                    log("Video prepared" + (source.isEmpty() ? "" : " (" + source + ")") + ": " + videoWidth + "x" + videoHeight);
                     resize();
                     syncPlayback();
                 });
                 player.setOnVideoSizeChangedListener((media, w, h) -> {
                     videoWidth = w; videoHeight = h; resize();
                 });
-                player.setOnCompletionListener(media -> finished = true);
-                player.setOnErrorListener((media, what, extra) -> { fail(); return true; });
+                player.setOnInfoListener((media, what, extra) -> {
+                    if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+                        frameRendered = true;
+                        removeCallbacks(frameTimeout);
+                    } else if (what == MEDIA_INFO_VIDEO_NOT_PLAYING) {
+                        fail("device cannot decode this video track (info " + what + "/" + extra + ")");
+                        return true;
+                    }
+                    return false;
+                });
+                player.setOnCompletionListener(media -> {
+                    removeCallbacks(frameTimeout);
+                    if (!frameRendered) {
+                        fail("video ended without rendering frames (" + videoWidth + "x" + videoHeight + ")");
+                    } else {
+                        finished = true;
+                    }
+                });
+                player.setOnErrorListener((media, what, extra) -> {
+                    fail("media player error (" + what + "/" + extra + ")");
+                    return true;
+                });
                 player.prepareAsync();
-                postDelayed(timeout, 30_000);
-            } catch (IOException | RuntimeException error) { fail(); }
+                armPrepareTimeout();
+            } catch (IOException | RuntimeException error) {
+                fail("unable to open video: " + error.getClass().getSimpleName());
+            }
+        }
+
+        private boolean canShow() {
+            return !closed && !finished && visible && isAttachedToWindow()
+                && getWindowVisibility() == VISIBLE && isShown();
+        }
+
+        private void armPrepareTimeout() {
+            removeCallbacks(prepareTimeout);
+            if (!prepared && canShow()) postDelayed(prepareTimeout, PREPARE_TIMEOUT_MS);
         }
 
         void syncPlayback() {
+            armPrepareTimeout();
             if (!prepared || player == null) return;
-            if (!closed && !finished && visible && getWindowVisibility() == VISIBLE && isShown()) player.start();
-            else if (player.isPlaying()) player.pause();
+            if (canShow()) {
+                if (!player.isPlaying()) {
+                    player.setVolume(0f, 0f);
+                    player.start();
+                    started = true;
+                }
+                if (!frameRendered) {
+                    removeCallbacks(frameTimeout);
+                    postDelayed(frameTimeout, FIRST_FRAME_TIMEOUT_MS);
+                }
+            } else {
+                removeCallbacks(frameTimeout);
+                if (player.isPlaying()) player.pause();
+            }
+        }
+
+        @Override protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            syncPlayback();
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            removeCallbacks(prepareTimeout);
+            removeCallbacks(frameTimeout);
+            super.onDetachedFromWindow();
+        }
+
+        @Override protected void onVisibilityChanged(View changedView, int visibility) {
+            super.onVisibilityChanged(changedView, visibility);
+            syncPlayback();
         }
 
         @Override protected void onWindowVisibilityChanged(int visibility) {
@@ -139,17 +234,31 @@ final class VideoRenderer implements OverlayFactory, AutoCloseable {
             texture.setTransform(matrix);
         }
 
-        private void fail() { failed = true; finished = true; release(); }
+        private void fail(String reason) {
+            failureReason = reason;
+            log("Video failed" + (source.isEmpty() ? "" : " (" + source + ")") + ": " + reason);
+            failed = true;
+            finished = true;
+            release();
+        }
 
         void release() {
-            removeCallbacks(timeout);
+            removeCallbacks(prepareTimeout);
+            removeCallbacks(frameTimeout);
             prepared = false;
+            started = false;
+            frameRendered = false;
             if (player != null) { player.release(); player = null; }
             if (surface != null) { surface.release(); surface = null; }
         }
 
         @Override public void onSurfaceTextureSizeChanged(SurfaceTexture available, int width, int height) { resize(); }
         @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture available) { release(); return true; }
-        @Override public void onSurfaceTextureUpdated(SurfaceTexture available) {}
+        @Override public void onSurfaceTextureUpdated(SurfaceTexture available) {
+            if (started && !frameRendered) {
+                frameRendered = true;
+                removeCallbacks(frameTimeout);
+            }
+        }
     }
 }

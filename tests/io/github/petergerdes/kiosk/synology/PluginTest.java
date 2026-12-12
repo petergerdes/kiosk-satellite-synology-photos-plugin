@@ -241,6 +241,8 @@ public final class PluginTest {
         assert html.contains("&lt;script&gt;alert('x')&lt;/script&gt;&amp;") && !html.contains("<script>alert");
         assert html.indexOf("Old place") < html.indexOf("class=\"incoming\"");
         assert html.indexOf("&lt;script&gt;") > html.indexOf("class=\"incoming\"");
+        assert html.contains(".previous{z-index:0}.incoming{z-index:1;")
+            : "Transition layers must isolate stacking contexts so the previous location cannot paint over the incoming layer";
         assert !PhotoHtml.photo(null, image, settings, "Old place", " ").contains("class=\"location\"");
         settings.put("transition", "None");
         html = PhotoHtml.photo(image, image, settings, "Old place", "Paris");

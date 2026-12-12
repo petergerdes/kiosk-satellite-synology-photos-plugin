@@ -88,7 +88,7 @@ final class PhotoHtml {
             + "body{display:flex;align-items:center;justify-content:center;font:20px sans-serif;text-align:center}"
             + "main{position:relative;width:100%;height:100%;overflow:hidden}"
             + ".previous,.incoming{position:absolute;top:0;left:0;width:100%;height:100%;background:#000;overflow:hidden}"
-            + ".incoming{opacity:0}.ready .incoming{opacity:1}"
+            + ".previous{z-index:0}.incoming{z-index:1;opacity:0}.ready .incoming{opacity:1}"
             + (blur ? ".bg{position:absolute;top:-10%;left:-10%;width:120%;height:120%;object-fit:cover;"
                 + "-webkit-filter:blur(28px) brightness(.6);filter:blur(28px) brightness(.6);pointer-events:none}" : "")
             + ".fg{position:relative;display:block;width:100%;height:100%;object-fit:" + (fill ? "cover" : "contain") + "}"

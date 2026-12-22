@@ -19,9 +19,12 @@ import java.net.ConnectException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.GregorianCalendar;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TimeZone;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.net.ssl.SSLException;
@@ -104,7 +107,7 @@ final class SynologyClient implements AutoCloseable {
                     String cacheKey = thumbnail == null ? "" : thumbnail.optString("cache_key");
                     if (video || !cacheKey.isEmpty()) {
                         String quality = video && additional != null ? streamQuality(additional.optJSONArray("video_convert")) : "";
-                        photos.add(new Photo(id, unitId, cacheKey,
+                        photos.add(new Photo(id, unitId, cacheKey, item.optLong("time", 0),
                             includeLocation && additional != null ? location(additional.optJSONObject("address")) : "", video, quality));
                     }
                 }
@@ -384,6 +387,7 @@ final class SynologyClient implements AutoCloseable {
         final long id;
         final long unitId;
         final String cacheKey;
+        final long takenTime;
         final String location;
         final boolean video;
         final String streamQuality;
@@ -392,11 +396,22 @@ final class SynologyClient implements AutoCloseable {
             this(id, cacheKey, location, false);
         }
         Photo(long id, String cacheKey, String location, boolean video) {
-            this(id, id, cacheKey, location, video, "");
+            this(id, id, cacheKey, 0, location, video, "");
         }
-        Photo(long id, long unitId, String cacheKey, String location, boolean video, String streamQuality) {
+        Photo(long id, long unitId, String cacheKey, long takenTime, String location, boolean video, String streamQuality) {
             this.id = id; this.unitId = unitId; this.cacheKey = cacheKey;
+            this.takenTime = takenTime;
             this.location = location; this.video = video; this.streamQuality = streamQuality == null ? "" : streamQuality;
+        }
+
+        String year() {
+            // Synology encodes local capture time as UTC seconds. Keep the NAS date across time zones.
+            if (takenTime == 0) return "";
+            GregorianCalendar date = new GregorianCalendar(TimeZone.getTimeZone("UTC"));
+            date.setTimeInMillis(TimeUnit.SECONDS.toMillis(takenTime));
+            int year = date.get(GregorianCalendar.YEAR);
+            if (date.get(GregorianCalendar.ERA) != GregorianCalendar.AD || year < 1000 || year > 9999) return "";
+            return Integer.toString(year);
         }
     }
 

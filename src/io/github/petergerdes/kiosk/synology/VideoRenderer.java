@@ -40,7 +40,7 @@ final class VideoRenderer implements OverlayFactory, AutoCloseable {
     final File file;
     final String source;
     final PhotoLayout layout;
-    private final String location;
+    private final String caption;
     private final Consumer<String> logger;
     private final List<PlaybackView> views = new ArrayList<>();
     private volatile boolean visible;
@@ -49,14 +49,14 @@ final class VideoRenderer implements OverlayFactory, AutoCloseable {
     volatile boolean failed;
     volatile String failureReason = "";
 
-    VideoRenderer(File file, boolean fill, String location, boolean visible) {
-        this(file, fill ? PhotoLayout.FILL : PhotoLayout.FIT, location, visible, "", null);
+    VideoRenderer(File file, boolean fill, String caption, boolean visible) {
+        this(file, fill ? PhotoLayout.FILL : PhotoLayout.FIT, caption, visible, "", null);
     }
 
-    VideoRenderer(File file, PhotoLayout layout, String location, boolean visible, String source, Consumer<String> logger) {
+    VideoRenderer(File file, PhotoLayout layout, String caption, boolean visible, String source, Consumer<String> logger) {
         this.file = file;
         this.layout = layout == null ? PhotoLayout.FIT : layout;
-        this.location = location;
+        this.caption = caption;
         this.visible = visible;
         this.source = source == null ? "" : source;
         this.logger = logger;
@@ -214,9 +214,9 @@ final class VideoRenderer implements OverlayFactory, AutoCloseable {
             texture = new TextureView(context);
             addView(texture, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.CENTER));
             texture.setSurfaceTextureListener(this);
-            if (!location.isEmpty()) {
+            if (!caption.isEmpty()) {
                 TextView label = new TextView(context);
-                label.setText(location);
+                label.setText(caption);
                 label.setTextColor(Color.WHITE);
                 label.setTextSize(24);
                 label.setTypeface(Typeface.create("serif", Typeface.ITALIC));

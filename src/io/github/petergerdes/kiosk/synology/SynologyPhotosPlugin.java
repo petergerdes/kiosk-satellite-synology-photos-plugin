@@ -140,6 +140,13 @@ public final class SynologyPhotosPlugin implements KioskPlugin {
         return Double.isFinite(number) ? (int) Math.max(min, Math.min(max, number)) : fallback;
     }
 
+    static String caption(SynologyClient.Photo photo, Map<String, Object> settings) {
+        String location = Boolean.TRUE.equals(settings.get("showLocation")) ? photo.location : "";
+        String year = Boolean.FALSE.equals(settings.get("showYear")) ? "" : photo.year();
+        if (location.isEmpty()) return year;
+        return year.isEmpty() ? location : location + ", " + year;
+    }
+
     /** NAS listing is already oldest-to-newest by date taken. */
     static void orderPhotos(List<SynologyClient.Photo> photos, String order, long lastPhoto) {
         if ("Newest first".equals(order)) Collections.reverse(photos);
@@ -168,7 +175,7 @@ public final class SynologyPhotosPlugin implements KioskPlugin {
         boolean hasPhoto;
         boolean wasVisible;
         SynologyClient.Image previousImage;
-        String previousLocation = "";
+        String previousCaption = "";
 
         Session(Map<String, Object> settings) {
             client = new SynologyClient(string(settings, "albumUrl"), string(settings, "albumPassword"));
@@ -217,6 +224,7 @@ public final class SynologyPhotosPlugin implements KioskPlugin {
                 }
                 if (hasPhoto && now < nextSlide) return;
                 SynologyClient.Photo photo = photos.get(index++);
+                String caption = caption(photo, renderSettings);
                 if (index == photos.size()) { index = 0; }
                 if (photo.video) {
                     SynologyClient.Video downloaded = client.downloadVideo(photo);
@@ -225,8 +233,7 @@ public final class SynologyPhotosPlugin implements KioskPlugin {
                         if (session != this || host == null) { downloaded.file.delete(); return; }
                         boolean nowShowing = visible();
                         VideoRenderer next = new VideoRenderer(downloaded.file, PhotoLayout.fromSettings(renderSettings),
-                            Boolean.TRUE.equals(renderSettings.get("showLocation")) ? photo.location : "",
-                            nowShowing, downloaded.source, SynologyPhotosPlugin.this::log);
+                            caption, nowShowing, downloaded.source, SynologyPhotosPlugin.this::log);
                         try {
                             host.publishScreensaverView(KEY, "Album", next);
                         } catch (UnsupportedOperationException | LinkageError olderHost) {
@@ -236,7 +243,7 @@ public final class SynologyPhotosPlugin implements KioskPlugin {
                         showing = nowShowing;
                         videoRenderer = next;
                         previousImage = null;
-                        previousLocation = "";
+                        previousCaption = "";
                         status("Connected · " + photos.size() + " items · Video (muted)", false);
                     }
                 } else {
@@ -246,14 +253,14 @@ public final class SynologyPhotosPlugin implements KioskPlugin {
                     else if (outgoing != null && outgoing.bytes.length + image.bytes.length > PhotoHtml.MAX_IMAGE_BYTES) {
                         outgoing = PhotoEncoder.fit(outgoing.bytes, outgoing.mime, PhotoHtml.MAX_IMAGE_BYTES - image.bytes.length);
                     }
-                    String html = PhotoHtml.photo(outgoing, image, renderSettings, previousLocation, photo.location);
+                    String html = PhotoHtml.photo(outgoing, image, renderSettings, previousCaption, caption);
                     synchronized (SynologyPhotosPlugin.this) {
                         if (session != this || host == null) return;
                         host.publishScreensaver(KEY, "Album", html);
                         status("Connected · " + photos.size() + (includeVideos ? " items" : " photos") + " · " + image.width + " × " + image.height + " px", false);
                     }
                     previousImage = image;
-                    previousLocation = photo.location;
+                    previousCaption = caption;
                 }
                 lastPhoto = photo.id;
                 hasPhoto = true;

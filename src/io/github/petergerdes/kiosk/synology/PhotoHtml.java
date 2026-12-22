@@ -24,7 +24,7 @@ final class PhotoHtml {
     }
 
     static String photo(SynologyClient.Image previous, SynologyClient.Image image, Map<String, Object> settings,
-            String previousLocation, String location) {
+            String previousCaption, String caption) {
         String transition = "Slide".equals(settings.get("transition")) ? "slide"
             : "None".equals(settings.get("transition")) ? "none" : "fade";
         if ((long) image.bytes.length + (previous == null || "none".equals(transition) ? 0 : previous.bytes.length)
@@ -35,10 +35,10 @@ final class PhotoHtml {
         double duration = number(settings.get("transitionSeconds"), 1, 0.2, 3);
         double interval = number(settings.get("intervalSeconds"), 30, 5, 300);
         String outgoing = previous == null || "none".equals(transition) ? ""
-            : "<div class=\"previous\" aria-hidden=\"true\">" + layer(previous, "", blur, previousLocation, settings) + "</div>";
+            : "<div class=\"previous\" aria-hidden=\"true\">" + layer(previous, "", blur, previousCaption) + "</div>";
         String body = "<main class=\"" + transition + (motion ? " motion" : "") + (blur ? " blur" : "")
             + "\" style=\"--transition:" + duration + "s;--interval:" + interval + "s\">" + outgoing
-            + "<div class=\"incoming\">" + layer(image, "current", blur, location, settings) + "</div></main>"
+            + "<div class=\"incoming\">" + layer(image, "current", blur, caption) + "</div></main>"
             + "<script>"
             + (blur ? "const bgs=document.querySelectorAll('.bg');"
                 + "for(let i=0;i<bgs.length;i++)bgs[i].src=bgs[i].nextElementSibling.src;" : "")
@@ -49,10 +49,9 @@ final class PhotoHtml {
         return document(body, layout);
     }
 
-    private static String layer(SynologyClient.Image image, String id, boolean blur,
-            String location, Map<String, Object> settings) {
+    private static String layer(SynologyClient.Image image, String id, boolean blur, String caption) {
         return (blur ? "<img class=\"bg\" aria-hidden=\"true\" alt=\"\">" : "")
-            + img(image, id) + location(location, settings);
+            + img(image, id) + label(caption);
     }
 
     private static String img(SynologyClient.Image image, String id) {
@@ -71,8 +70,8 @@ final class PhotoHtml {
         return document("<p>" + escape(text) + "</p>", PhotoLayout.FIT);
     }
 
-    private static String location(String text, Map<String, Object> settings) {
-        return Boolean.TRUE.equals(settings.get("showLocation")) && !text.trim().isEmpty()
+    private static String label(String text) {
+        return !text.trim().isEmpty()
             ? "<div class=\"location\" dir=\"auto\">" + escape(text) + "</div>" : "";
     }
 

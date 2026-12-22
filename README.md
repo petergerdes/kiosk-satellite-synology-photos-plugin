@@ -50,7 +50,8 @@ Short links and QuickConnect landing pages are not resolved automatically. Open 
 | Transition duration | 1 second | Choose 0.2–3 seconds for fades and slides. |
 | Photo motion | None | Choose **Ken Burns** for a slow pan and zoom while each photo is displayed. Works with any transition. |
 | Photo layout | Fit whole photo | Keep the entire photo or video on black, choose **Fit with blurred background** to show the full photo or video over a blurred copy of itself (ideal for portrait media on landscape screens), or choose **Fill screen** to crop the edges. |
-| Show photo location | Off | Show the photo's location in the bottom-left corner in italic Georgia, with a serif fallback when Georgia is unavailable. Photos without a location have no label. |
+| Show photo location | Off | Show the place and country in the bottom-left corner when available. |
+| Show photo year | On | Show the year after the location, or on its own if the location is hidden or missing. |
 | Check for album changes | 15 minutes | Refresh the album list every 1–120 minutes while the slideshow is active. |
 | Reconnect and refresh album | Action | Recheck access and load a fresh photo immediately. Assign it to a gesture, drawer shortcut, or Home Assistant button through KS if desired. |
 
@@ -58,7 +59,7 @@ The slideshow advances and checks for album changes while the screensaver is act
 
 For a gentle slideshow, choose **Fade** with **Ken Burns**. For still photos that change immediately, set both **Transition** and **Photo motion** to **None**. Ken Burns zooms slightly into each photo, so some edges may be cropped even with **Fit whole photo**. Effects respect the display's reduced-motion preference when available.
 
-Enable **Show photo location** in **Plugin Manager → Synology Photos → Slideshow** to display a place and country, such as “Amsterdam, Netherlands”. The label uses the address supplied by Synology Photos; the plugin does not send coordinates to an external lookup service. If the shared album does not expose location metadata, the photo displays without a label. The text stays still during Ken Burns motion and follows its photo during fades and slides.
+To display “Utrecht, Netherlands, 2024”, enable **Show photo location** in **Plugin Manager → Synology Photos → Slideshow**. Turn off **Show photo year** to show just the location. Both settings apply to photos and videos. The plugin uses the date and address provided by Synology Photos and skips any missing details. It never sends coordinates to an external lookup service. The caption stays still during Ken Burns motion and follows its photo during fades and slides.
 
 When updating from 0.1.0, **Photo order** replaces the **Shuffle photos** toggle and starts at **Shuffle**. Choose **Oldest first** to keep the previous non-shuffled behavior. Your album connection and other compatible settings are retained.
 

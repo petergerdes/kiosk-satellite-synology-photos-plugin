@@ -111,18 +111,17 @@ public final class PluginTest {
         Map<String, Object> settings = settings("");
         settings.put("transitionSeconds", 2);
         settings.put("motion", "Ken Burns");
-        settings.put("showLocation", true);
         for (String effect : Arrays.asList("None", "Fade", "Slide")) {
             settings.put("transition", effect);
             Files.write(folder.resolve(effect.toLowerCase() + ".html"),
-                PhotoHtml.photo(first, second, settings, "Amsterdam, Netherlands", "Lisbon, Portugal")
+                PhotoHtml.photo(first, second, settings, "Utrecht, Netherlands, 2024", "Lisbon, Portugal, 2025")
                     .getBytes(StandardCharsets.UTF_8));
         }
         SynologyClient.Image portrait = illustration(true, 800, 1200);
         settings.put("fit", PhotoLayout.BLUR.setting);
         settings.put("transition", "Fade");
         Files.write(folder.resolve("portrait-blur.html"),
-            PhotoHtml.photo(first, portrait, settings, "Amsterdam, Netherlands", "Kyoto, Japan")
+            PhotoHtml.photo(first, portrait, settings, "Utrecht, Netherlands, 2024", "Kyoto, Japan, 2025")
                 .getBytes(StandardCharsets.UTF_8));
         System.out.println("Synthetic transition previews generated.");
     }
@@ -143,7 +142,6 @@ public final class PluginTest {
         settings.put("fit", PhotoLayout.BLUR.setting);
         settings.put("transition", "Fade");
         settings.put("motion", "Ken Burns");
-        settings.put("showLocation", true);
         String html = PhotoHtml.photo(image, image, settings, "Old place", "New place");
         assert html.contains("class=\"fade motion blur\"") && html.contains("class=\"bg\"") && html.contains("class=\"fg\"");
         assert html.contains("object-fit:contain") && html.contains("filter:blur(28px)") && html.contains("-webkit-filter:blur(28px)");
@@ -157,7 +155,7 @@ public final class PluginTest {
 
         // Worst-case two-photo transition with blurred backgrounds and max-length location labels fits KS's 512 KiB limit.
         settings.put("transition", "Fade");
-        String maxLabel = SynologyClient.location(new JSONObject().put("city", String.join("", Collections.nCopies(500, "<&é"))));
+        String maxLabel = SynologyClient.location(new JSONObject().put("city", String.join("", Collections.nCopies(500, "<&é")))) + ", 2024";
         SynologyClient.Image incoming = new SynologyClient.Image(new byte[PhotoHtml.TRANSITION_IMAGE_BYTES], "image/jpeg");
         SynologyClient.Image outgoing = new SynologyClient.Image(new byte[PhotoHtml.MAX_IMAGE_BYTES - incoming.bytes.length], "image/jpeg");
         assert PhotoHtml.photo(outgoing, incoming, settings, maxLabel, maxLabel)
@@ -233,10 +231,19 @@ public final class PluginTest {
 
         SynologyClient.Image image = new SynologyClient.Image(JPEG, "image/jpeg");
         Map<String, Object> settings = settings("");
-        assert !PhotoHtml.photo(image, image, settings, "Old place", "New place").contains("class=\"location\"");
+        SynologyClient.Photo dated = new SynologyClient.Photo(1, 1, "key", 1_735_689_599L, "Utrecht, Netherlands", false, "");
+        SynologyClient.Photo undated = new SynologyClient.Photo(2, "key", "Paris");
+        assert SynologyPhotosPlugin.caption(dated, settings).equals("2024");
+        assert SynologyPhotosPlugin.caption(undated, settings).isEmpty();
         settings.put("showLocation", false);
-        assert !PhotoHtml.photo(image, image, settings, "Old place", "New place").contains("class=\"location\"");
+        settings.put("showYear", false);
+        assert SynologyPhotosPlugin.caption(dated, settings).isEmpty();
         settings.put("showLocation", true);
+        assert SynologyPhotosPlugin.caption(dated, settings).equals("Utrecht, Netherlands");
+        settings.put("showYear", true);
+        assert SynologyPhotosPlugin.caption(dated, settings).equals("Utrecht, Netherlands, 2024");
+        assert SynologyPhotosPlugin.caption(undated, settings).equals("Paris");
+        assert new SynologyClient.Photo(3, 3, "key", 1_735_689_599_000L, "", false, "").year().isEmpty();
         String html = PhotoHtml.photo(image, image, settings, "Old place", "<script>alert('x')</script>&");
         assert html.contains("&lt;script&gt;alert('x')&lt;/script&gt;&amp;") && !html.contains("<script>alert");
         assert html.indexOf("Old place") < html.indexOf("class=\"incoming\"");
@@ -403,11 +410,11 @@ public final class PluginTest {
         plugin.configure(config);
         await(() -> host.html.contains("data:image/jpeg"), 5000);
         assert host.status.contains("2 photos") && !host.error;
-        assert !host.html.contains("class=\"location\"");
+        assert host.html.contains(">2024</div>") && !host.html.contains("Amsterdam");
         Map<String, Object> withLocation = new HashMap<>(config);
         withLocation.put("showLocation", true);
         plugin.configure(withLocation);
-        await(() -> host.html.contains("Amsterdam, Netherlands"), 5000);
+        await(() -> host.html.contains("Amsterdam, Netherlands, 2024"), 5000);
         final int count = host.photos.get();
         Thread.sleep(1200);
         assert host.photos.get() == count : "Idle screensaver must not advance";
@@ -415,8 +422,9 @@ public final class PluginTest {
         plugin.onEvent("ks.screensaver.view", Collections.singletonMap("view", SynologyPhotosPlugin.MODE));
         await(() -> host.photos.get() > count, 6500);
         assert host.html.contains("class=\"previous\"") : "Fade must carry the previously displayed photo";
-        assert host.html.indexOf("Amsterdam, Netherlands") < host.html.indexOf("class=\"incoming\"")
-            : "The location must stay with the outgoing photo when the next photo has none";
+        int incoming = host.html.indexOf("class=\"incoming\"");
+        assert host.html.substring(0, incoming).contains(">Amsterdam, Netherlands, 2024</div>");
+        assert host.html.substring(incoming).contains(">2025</div>") : "Each layer must keep its own caption";
         plugin.onEvent("ks.screen.state", Collections.singletonMap("on", false));
         int pausedCount = host.photos.get();
         Thread.sleep(5500);
@@ -439,12 +447,13 @@ public final class PluginTest {
         newest.put("order", "Newest first");
         newest.put("transition", "None");
         newest.put("motion", "Ken Burns");
+        newest.put("showYear", false);
         plugin.configure(newest);
         await(() -> !host.error && host.html.contains("data:image/jpeg"), 5000);
         assert nas.lastImageId.equals("2") : "Newest-first setting did not select the latest photo";
         assert host.html.contains("class=\"none motion\"") && !host.html.contains("class=\"previous\"");
         assert !host.html.contains("class=\"location\"") && nas.lastAdditional.equals("[\"thumbnail\"]")
-            : "Turning location off must remove its label and stop requesting address metadata";
+            : "Disabling both options must hide the label and stop requesting address metadata";
 
         // A delayed response must be cancelled without publishing into a new configuration.
         nas.slowLogin = true;
@@ -491,6 +500,9 @@ public final class PluginTest {
             assert nas.lastAdditional.equals("[\"thumbnail\",\"address\",\"video_convert\"]");
             assert items.size() == 101 && items.get(1).video && !items.get(100).video;
             assert items.get(1).location.equals("Amsterdam, Netherlands");
+            assert SynologyPhotosPlugin.caption(items.get(1), Collections.singletonMap("showLocation", true))
+                .equals("Amsterdam, Netherlands, 2024");
+            assert items.get(2).year().isEmpty() : "Missing timestamps must not produce a 1970 label";
             assert items.get(1).unitId == 100 && items.get(1).streamQuality.equals("high");
             assert items.get(2).cacheKey.isEmpty() && items.get(2).streamQuality.isEmpty() : "Videos must not require a thumbnail or conversion";
 
@@ -773,7 +785,8 @@ public final class PluginTest {
         JSONObject photo(int id) {
             JSONObject additional = new JSONObject().put("thumbnail", new JSONObject().put("cache_key", "cache-" + id));
             if (id == 1 || id == 10) additional.put("address", new JSONObject().put("city", "Amsterdam").put("country", "Netherlands"));
-            return new JSONObject().put("id", id).put("type", "photo").put("additional", additional);
+            return new JSONObject().put("id", id).put("type", "photo").put("additional", additional)
+                .put("time", id == 2 ? 1_735_689_600L : 1_735_689_599L);
         }
         JSONObject video(int id) {
             JSONObject item = photo(id).put("type", "video");
